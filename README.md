@@ -41,13 +41,13 @@ The intent of this repository is not to compete with broad Markdown frameworks b
 
 ## Supported Markdown Features
 
-- **Headings** (H1-H6): `# Heading`
+- **Headings**: ATX H1-H6 (`# Heading`) with optional closing hashes, plus single-line Setext H1/H2 underlines
 - **Blockquotes**: `> Quote`
 - **Lists**:
   - Unordered: `- Item` or `* Item` or `+ Item`
-  - Ordered: `1. Item`
+  - Ordered: `1. Item` or `1) Item`, including non-1 start numbers
   - **Task Lists**: `- [ ] Unchecked` or `- [x] Checked`
-- **Horizontal Rules**: `---` or `***`
+- **Horizontal Rules**: `---`, `***`, or `___`, with optional spaces between markers
 - **Code Blocks**: Fenced with ```` ``` ```` or `~~~`
 - **Inline Code**: `` `code` ``
 - **Emphasis**: `*italic*` or `_italic_`
@@ -55,7 +55,9 @@ The intent of this repository is not to compete with broad Markdown frameworks b
 - **Strikethrough**: `~~struck~~`
 - **Links**: `[text](url)`
 - **Images**: `![alt](src)`
-- **Autolinks**: Automatic linking of `http://`, `https://`, and `www.` URLs
+- **Autolinks**: Automatic linking of `http://`, `https://`, and `www.` URLs, plus angle-bracket URI and email forms
+- **Backslash Escapes**: ASCII punctuation can be escaped to render literally
+- **Hard Line Breaks**: two trailing spaces or a trailing backslash
 - **Tables**: optional outer pipes and alignment delimiters (`:--` left, `:--:` center, `--:` right)
 - **Info Blocks**: `::: info`, `::: warning`, `::: error`, `::: success`
 - **Native Mermaid-compatible diagrams (experimental)**: fenced `mermaid` blocks render as accessible SVG, Canvas commands, and searchable vector PDF output

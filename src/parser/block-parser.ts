@@ -77,14 +77,119 @@ function hasTablePipe(u8: Uint8Array, s: number, e: number): boolean {
   return false;
 }
 
-function isAtxHeadingLine(u8: Uint8Array, s: number, e: number): boolean {
+type ParsedHeading = { level: number; s: number; e: number };
+
+function parseAtxHeadingLine(
+  u8: Uint8Array,
+  s: number,
+  e: number,
+): ParsedHeading | null {
   let i = s;
   let level = 0;
-  while (i < e && level < 6 && u8[i] === 0x23) { // #
+  while (i < e && u8[i] === 0x23) { // #
     level++;
     i++;
   }
-  return level > 0 && i < e && u8[i] === 0x20;
+  if (level === 0 || level > 6 || (i < e && !isSpace(u8[i]))) return null;
+
+  const contentStart = skipSpaces(u8, i, e);
+  let contentEnd = e;
+  while (contentEnd > contentStart && isSpace(u8[contentEnd - 1])) contentEnd--;
+
+  let hashStart = contentEnd;
+  while (hashStart > contentStart && u8[hashStart - 1] === 0x23) hashStart--;
+  if (
+    hashStart < contentEnd &&
+    (hashStart === contentStart || isSpace(u8[hashStart - 1]))
+  ) {
+    contentEnd = hashStart;
+    while (contentEnd > contentStart && isSpace(u8[contentEnd - 1])) contentEnd--;
+  }
+
+  return { level, s: contentStart, e: contentEnd };
+}
+
+function isAtxHeadingLine(u8: Uint8Array, s: number, e: number): boolean {
+  return parseAtxHeadingLine(u8, s, e) !== null;
+}
+
+function detectSetextHeadingUnderline(
+  u8: Uint8Array,
+  s: number,
+  e: number,
+): 1 | 2 | null {
+  let i = s;
+  let indent = 0;
+  while (i < e && isSpace(u8[i])) {
+    indent += u8[i] === 0x09 ? 4 : 1;
+    if (indent > 3) return null;
+    i++;
+  }
+  if (i >= e) return null;
+
+  const marker = u8[i];
+  if (marker !== 0x3d && marker !== 0x2d) return null; // = or -
+  let count = 0;
+  while (i < e && u8[i] === marker) {
+    count++;
+    i++;
+  }
+  while (i < e && isSpace(u8[i])) i++;
+  if (i !== e || count === 0) return null;
+  // A lone dash is an empty list marker rather than a Setext underline.
+  if (marker === 0x2d && count === 1) return null;
+  return marker === 0x3d ? 1 : 2;
+}
+
+function canBeSetextHeadingText(
+  u8: Uint8Array,
+  s: number,
+  e: number,
+  allowRawHtml: boolean,
+): boolean {
+  if (isBlank(u8, s, e)) return false;
+  if (isAtxHeadingLine(u8, s, e)) return false;
+  if (u8[s] === 0x3e) return false; // >
+  if (isFootnoteDefinitionLine(u8, s, e)) return false;
+  if (detectInfoBlock(u8, s, e).isInfo) return false;
+  if (detectFence(u8, s, e)) return false;
+  if (parseListMarker(u8, s, e)) return false;
+  if (isHr(u8, s, e)) return false;
+  if (allowRawHtml) {
+    const rawTag = parseRawHtmlBlockTag(u8, s, e);
+    if (rawTag && RAW_HTML_BLOCK_TAGS.has(rawTag.tagName)) return false;
+  }
+  return true;
+}
+
+function parseParagraphLine(
+  u8: Uint8Array,
+  s: number,
+  e: number,
+): { e: number; hardBreak: boolean } {
+  if (e <= s) return { e, hardBreak: false };
+
+  let trailingSpaces = 0;
+  while (e - trailingSpaces > s && u8[e - trailingSpaces - 1] === 0x20) {
+    trailingSpaces++;
+  }
+  if (trailingSpaces >= 2) {
+    return { e: e - trailingSpaces, hardBreak: true };
+  }
+
+  if (trailingSpaces === 0 && u8[e - 1] === 0x5c) { // \
+    let slashCount = 0;
+    let i = e;
+    while (i > s && u8[i - 1] === 0x5c) {
+      slashCount++;
+      i--;
+    }
+    if ((slashCount & 1) === 1) {
+      return { e: e - 1, hardBreak: true };
+    }
+  }
+
+  return { e, hardBreak: false };
 }
 
 function isFootnoteDefinitionLine(
@@ -309,17 +414,33 @@ export function* blocks(
       }
     }
 
-    // Headings
-    {
-      let h = 0;
-      let j = i;
-      while (j < end && h < 6 && u8[j] === 0x23) { // #
-        h++;
-        j++;
-      }
-      if (h > 0 && j < end && u8[j] === 0x20) {
-        yield { type: 'heading', level: h, s: j + 1, e: end };
-        continue;
+    // ATX headings, including empty headings and optional closing hashes.
+    const atxHeading = parseAtxHeadingLine(u8, i, end);
+    if (atxHeading) {
+      yield { type: 'heading', ...atxHeading };
+      continue;
+    }
+
+    // Single-line Setext headings. The existing one-line lookahead lets the
+    // parser consume the underline without buffering or constructing a tree.
+    if (!next.done && canBeSetextHeadingText(u8, i, end, allowRawHtml)) {
+      const nextContent = skipBlockquotePrefixes(
+        u8,
+        next.value.start,
+        next.value.end,
+        st.bqLevel,
+      );
+      if (nextContent.count === st.bqLevel) {
+        const setextLevel = detectSetextHeadingUnderline(
+          u8,
+          nextContent.index,
+          next.value.end,
+        );
+        if (setextLevel) {
+          yield { type: 'heading', level: setextLevel, s: i, e: end };
+          skipNext = true;
+          continue;
+        }
       }
     }
 
@@ -423,7 +544,12 @@ export function* blocks(
       const top = st.listStack[st.listStack.length - 1];
       if (!top || top.indent !== li.indent || top.kind !== li.type) {
         st.listStack.push({ kind: li.type, indent: li.indent });
-        yield { type: 'listOpen', kind: li.type, indent: li.indent };
+        yield {
+          type: 'listOpen',
+          kind: li.type,
+          indent: li.indent,
+          ...(li.type === 'ol' ? { start: li.start ?? 1 } : {}),
+        };
       }
 
       // Detect GFM task list prefix [ ] or [x]
@@ -431,13 +557,14 @@ export function* blocks(
       let checked = false;
       let afterStart = li.afterStart;
       if (afterStart + 3 <= end && u8[afterStart] === 0x5b && u8[afterStart + 2] === 0x5d) { // '[' _ ']'
-        const mid = u8[afterStart + 1] | 32; // lowercased
-        if (mid === 0x20 || mid === 0x78) { // space or 'x'
-          const maybeSpace = (afterStart + 3 < end) ? u8[afterStart + 3] : 0;
-          if (maybeSpace === 0x20) {
+        const rawMid = u8[afterStart + 1];
+        const mid = rawMid | 32; // lowercased
+        if (rawMid === 0x20 || rawMid === 0x09 || mid === 0x78) { // whitespace or x
+          const suffix = afterStart + 3;
+          if (suffix === end || isSpace(u8[suffix])) {
             task = true;
             checked = mid === 0x78; // 'x'
-            afterStart += 4; // skip "[ ] " or "[x] "
+            afterStart = skipSpaces(u8, suffix, end);
           }
         }
       }
@@ -448,7 +575,13 @@ export function* blocks(
 
     // Paragraph line (ensure we don't split inside a multibyte codepoint)
     const lineEnd = clampUtf8SliceEnd(u8, i, end, end);
-    yield { type: 'paraLine', s: i, e: lineEnd };
+    const paragraph = parseParagraphLine(u8, i, lineEnd);
+    yield {
+      type: 'paraLine',
+      s: i,
+      e: paragraph.e,
+      ...(paragraph.hardBreak ? { hardBreak: true } : {}),
+    };
     } finally {
       current = next;
       next = iterator.next();

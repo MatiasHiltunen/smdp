@@ -78,3 +78,44 @@ closing line
   assert.equal(draws.find((draw) => draw.text === "middle line")?.color, "#string");
   assert.equal(draws.find((draw) => draw.text === "closing line")?.color, "#string");
 });
+
+test("canvas task items draw a checkbox without a bullet marker", () => {
+  const arcs: unknown[][] = [];
+  const checkboxRects: unknown[][] = [];
+  const draws: string[] = [];
+  const target: Record<PropertyKey, unknown> = {
+    canvas: { width: 720, height: 320 },
+    font: "",
+    fillStyle: "",
+    strokeStyle: "",
+    globalAlpha: 1,
+    measureText(text: string) {
+      return { width: text.length * 7 };
+    },
+    fillText(text: string) {
+      draws.push(text);
+    },
+    arc(...args: unknown[]) {
+      arcs.push(args);
+    },
+    strokeRect(...args: unknown[]) {
+      checkboxRects.push(args);
+    },
+  };
+  const context = new Proxy(target, {
+    get(object, property) {
+      if (property in object) return object[property];
+      return () => undefined;
+    },
+    set(object, property, value) {
+      object[property] = value;
+      return true;
+    },
+  }) as unknown as CanvasRenderingContext2D;
+
+  renderCanvasToContext(encoder.encode("- [x] Complete"), context, false);
+
+  assert.equal(arcs.length, 0);
+  assert.equal(checkboxRects.length, 1);
+  assert.ok(draws.includes("Complete"));
+});

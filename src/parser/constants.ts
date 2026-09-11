@@ -16,6 +16,7 @@ export const TAG = {
   olOpen: enc('<ol>\n'),
   olClose: enc('</ol>\n'),
   liOpen: enc('<li>'),
+  taskLiOpen: enc('<li class="task-list-item">'),
   liClose: enc('</li>\n'),
   hr: enc('<hr>\n'),
   preCodeOpen: enc('<pre><code>'),
@@ -52,6 +53,7 @@ export const TAG = {
   // Markdown soft line breaks map to a plain newline in paragraph HTML.
   // Browsers collapse this as normal inline whitespace.
   br: enc('\n'),
+  hardBreak: enc('<br>\n'),
   // Table tags
   tableOpen: enc('<table>\n'),
   tableClose: enc('</table>\n'),

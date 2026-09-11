@@ -4,7 +4,10 @@ import test from "node:test";
 import {
   buildDockedEditorRect,
   detectEditorDockPlacement,
+  getEditorDragSize,
+  getEditorWorkspaceDockLayout,
   getEditorHostAccessibilityState,
+  resolveEditorDropPlacement,
 } from "../src/client/editor-window";
 
 const VIEWPORT = { width: 1600, height: 900 };
@@ -71,4 +74,71 @@ test("editor host is hidden and inert only while the editor is closed", () => {
     inert: false,
     ariaHidden: null,
   });
+});
+
+test("open desktop docks reserve their exact workspace edge", () => {
+  const rightRect = buildDockedEditorRect("right", VIEWPORT, {
+    width: 520,
+    height: 340,
+  });
+  assert.deepEqual(
+    getEditorWorkspaceDockLayout(true, false, false, "right", rightRect),
+    { placement: "right", size: 520 },
+  );
+
+  const topRect = buildDockedEditorRect("top", VIEWPORT, {
+    width: 520,
+    height: 300,
+  });
+  assert.deepEqual(
+    getEditorWorkspaceDockLayout(true, false, false, "top", topRect),
+    { placement: "top", size: 300 },
+  );
+
+  assert.equal(
+    getEditorWorkspaceDockLayout(false, false, false, "right", rightRect),
+    null,
+  );
+  assert.equal(
+    getEditorWorkspaceDockLayout(true, true, false, "right", rightRect),
+    null,
+  );
+  assert.equal(
+    getEditorWorkspaceDockLayout(true, false, false, "floating", rightRect),
+    null,
+  );
+});
+
+test("a moved editor always resolves back to a non-overlapping dock", () => {
+  assert.equal(
+    resolveEditorDropPlacement({ x: 800, y: 450 }, VIEWPORT, "right"),
+    "right",
+  );
+  assert.equal(
+    resolveEditorDropPlacement({ x: 800, y: 450 }, VIEWPORT, "left"),
+    "left",
+  );
+  assert.equal(
+    resolveEditorDropPlacement({ x: 10, y: 450 }, VIEWPORT, "right"),
+    "left",
+  );
+  assert.equal(
+    resolveEditorDropPlacement({ x: 1200, y: 450 }, VIEWPORT, "floating"),
+    "right",
+  );
+});
+
+test("moving a resized dock preserves the user-adjusted dimension", () => {
+  const activeSideDock = { left: 0, top: 0, width: 472, height: 900 };
+  const activeTopDock = { left: 0, top: 0, width: 1600, height: 318 };
+  const oldFloatingRect = { left: 600, top: 120, width: 560, height: 520 };
+
+  assert.deepEqual(
+    getEditorDragSize("left", activeSideDock, oldFloatingRect),
+    { width: 472, height: 520 },
+  );
+  assert.deepEqual(
+    getEditorDragSize("top", activeTopDock, oldFloatingRect),
+    { width: 560, height: 318 },
+  );
 });

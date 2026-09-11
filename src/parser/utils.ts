@@ -46,25 +46,19 @@ export function hasRepeat(
 }
 
 export function isHr(u8: Uint8Array, s: number, e: number): boolean {
-  let star = 0;
-  let dash = 0;
-  let seen = 0;
-  
+  let marker = 0;
+  let count = 0;
+
   for (let i = s; i < e; i++) {
     const c = u8[i];
-    if (c === 0x20) continue; // space
-    if (c === 0x2a) {         // *
-      star++;
-      seen++;
-    } else if (c === 0x2d) {  // -
-      dash++;
-      seen++;
-    } else {
-      return false;
-    }
+    if (isSpace(c)) continue;
+    if (c !== 0x2a && c !== 0x2d && c !== 0x5f) return false; // *, -, _
+    if (marker !== 0 && c !== marker) return false;
+    marker = c;
+    count++;
   }
-  
-  return seen >= 3 && (star === 0 || dash === 0);
+
+  return count >= 3;
 }
 
 export function detectFence(
@@ -203,6 +197,24 @@ export function parseFenceMeta(
   return result;
 }
 
+function contentStartAfterListMarker(
+  u8: Uint8Array,
+  markerEnd: number,
+  lineEnd: number,
+): number | null {
+  if (markerEnd === lineEnd) return lineEnd;
+
+  let i = markerEnd;
+  if (u8[i] === 0x09) return i + 1; // tab
+
+  let spaces = 0;
+  while (i < lineEnd && u8[i] === 0x20 && spaces < 4) {
+    i++;
+    spaces++;
+  }
+  return spaces > 0 ? i : null;
+}
+
 export function parseListMarker(
   u8: Uint8Array,
   s: number,
@@ -222,19 +234,34 @@ export function parseListMarker(
   
   // Unordered list: -, *, +
   if (
-    (c === 0x2d || c === 0x2a || c === 0x2b) &&
-    i + 1 < e &&
-    u8[i + 1] === 0x20
+    c === 0x2d || c === 0x2a || c === 0x2b
   ) {
-    return { type: 'ul', indent, afterStart: i + 2, afterEnd: e };
+    const afterStart = contentStartAfterListMarker(u8, i + 1, e);
+    if (afterStart !== null) {
+      return { type: 'ul', indent, afterStart, afterEnd: e };
+    }
   }
   
-  // Ordered list: 1., 2., etc.
+  // Ordered list: 1. / 1) with a bounded 1-9 digit start number.
   if (isDigit(c)) {
     let j = i;
-    while (j < e && isDigit(u8[j])) j++;
-    if (j < e && u8[j] === 0x2e && j + 1 < e && u8[j + 1] === 0x20) {
-      return { type: 'ol', indent, afterStart: j + 2, afterEnd: e };
+    let digits = 0;
+    let start = 0;
+    while (j < e && isDigit(u8[j]) && digits < 9) {
+      start = start * 10 + (u8[j] - 0x30);
+      j++;
+      digits++;
+    }
+    if (
+      digits > 0 &&
+      (j >= e || !isDigit(u8[j])) &&
+      j < e &&
+      (u8[j] === 0x2e || u8[j] === 0x29)
+    ) {
+      const afterStart = contentStartAfterListMarker(u8, j + 1, e);
+      if (afterStart !== null) {
+        return { type: 'ol', indent, afterStart, afterEnd: e, start };
+      }
     }
   }
   

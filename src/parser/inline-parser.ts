@@ -14,6 +14,119 @@ function isAsciiAlpha(byte: number): boolean {
   return lower >= 0x61 && lower <= 0x7a;
 }
 
+function isAsciiDigit(byte: number): boolean {
+  return byte >= 0x30 && byte <= 0x39;
+}
+
+function isEscapablePunctuation(byte: number): boolean {
+  return (
+    (byte >= 0x21 && byte <= 0x2f) ||
+    (byte >= 0x3a && byte <= 0x40) ||
+    (byte >= 0x5b && byte <= 0x60) ||
+    (byte >= 0x7b && byte <= 0x7e)
+  );
+}
+
+function isEmailLocalByte(byte: number): boolean {
+  return (
+    isAsciiAlpha(byte) ||
+    isAsciiDigit(byte) ||
+    byte === 0x2e || // .
+    byte === 0x21 || // !
+    byte === 0x23 || // #
+    byte === 0x24 || // $
+    byte === 0x25 || // %
+    byte === 0x26 || // &
+    byte === 0x27 || // '
+    byte === 0x2a || // *
+    byte === 0x2b || // +
+    byte === 0x2d || // -
+    byte === 0x2f || // /
+    byte === 0x3d || // =
+    byte === 0x3f || // ?
+    byte === 0x5e || // ^
+    byte === 0x5f || // _
+    byte === 0x60 || // `
+    byte === 0x7b || // {
+    byte === 0x7c || // |
+    byte === 0x7d || // }
+    byte === 0x7e    // ~
+  );
+}
+
+function isAngleEmail(u8: Uint8Array, s: number, e: number): boolean {
+  let at = -1;
+  for (let i = s; i < e; i++) {
+    if (u8[i] === 0x40) { // @
+      if (at !== -1) return false;
+      at = i;
+      continue;
+    }
+    if (at === -1 && !isEmailLocalByte(u8[i])) return false;
+  }
+  if (at <= s || at + 1 >= e) return false;
+
+  // Match one or more dot-separated domain labels. Each label is 1-63
+  // characters, starts and ends with an alphanumeric byte, and may contain
+  // hyphens internally.
+  let labelStart = at + 1;
+  for (let i = labelStart; i <= e; i++) {
+    if (i < e && u8[i] !== 0x2e) continue;
+
+    const labelLength = i - labelStart;
+    if (labelLength < 1 || labelLength > 63) return false;
+    if (
+      (!isAsciiAlpha(u8[labelStart]) && !isAsciiDigit(u8[labelStart])) ||
+      (!isAsciiAlpha(u8[i - 1]) && !isAsciiDigit(u8[i - 1]))
+    ) {
+      return false;
+    }
+    for (let j = labelStart + 1; j < i - 1; j++) {
+      const byte = u8[j];
+      if (!isAsciiAlpha(byte) && !isAsciiDigit(byte) && byte !== 0x2d) {
+        return false;
+      }
+    }
+    labelStart = i + 1;
+  }
+  return true;
+}
+
+function scanAngleAutolink(
+  u8: Uint8Array,
+  open: number,
+  e: number,
+): { s: number; e: number; isEmail: boolean } | null {
+  const s = open + 1;
+  let close = s;
+  while (close < e && u8[close] !== 0x3e) { // >
+    if (u8[close] <= 0x20 || u8[close] === 0x3c) return null;
+    close++;
+  }
+  if (close >= e || close === s) return null;
+
+  let colon = s;
+  while (colon < close && u8[colon] !== 0x3a) colon++;
+  if (colon < close) {
+    const schemeLength = colon - s;
+    if (schemeLength >= 2 && schemeLength <= 32 && isAsciiAlpha(u8[s])) {
+      let validScheme = true;
+      for (let i = s + 1; i < colon; i++) {
+        const byte = u8[i];
+        if (!isAsciiAlpha(byte) && !isAsciiDigit(byte) && byte !== 0x2b && byte !== 0x2d && byte !== 0x2e) {
+          validScheme = false;
+          break;
+        }
+      }
+      if (validScheme) return { s, e: close, isEmail: false };
+    }
+  }
+
+  return isAngleEmail(u8, s, close)
+    ? { s, e: close, isEmail: true }
+    : null;
+}
+
 /**
  * Yields inline tokens:
  *  - text{s,e}          (escaped as HTML)
@@ -75,6 +188,30 @@ export function* inlineTokens(
       // Skip characters inside code spans - they'll be yielded as a single 'code' token
       i++;
       continue;
+    }
+
+    // A backslash removes the Markdown meaning of the following ASCII
+    // punctuation character while retaining that character as source-backed
+    // text. A trailing backslash is handled as a hard break by blocks().
+    if (c === 0x5c && i + 1 < e && isEscapablePunctuation(u8[i + 1])) { // \
+      yield { kind: 'text', s: i + 1, e: i + 2 };
+      i += 2;
+      continue;
+    }
+
+    // CommonMark angle autolinks: <scheme:value> and <name@example.com>.
+    if (c === 0x3c) { // <
+      const angle = scanAngleAutolink(u8, i, e);
+      if (angle) {
+        yield {
+          kind: 'autolink',
+          s: angle.s,
+          e: angle.e,
+          ...(angle.isEmail ? { isEmail: true } : {}),
+        };
+        i = angle.e + 1; // Include the closing > in consumed source.
+        continue;
+      }
     }
 
     // Raw HTML tag passthrough when enabled (sanitized in renderer)
@@ -220,7 +357,8 @@ export function* inlineTokens(
         next === 0x7e || // ~
         next === 0x2a || // *
         next === 0x5f || // _
-        (allowRawHtml && next === 0x3c) // <
+        next === 0x5c || // \
+        next === 0x3c // < (angle autolink or optional raw HTML)
       ) {
         break;
       }

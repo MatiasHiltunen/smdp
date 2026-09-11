@@ -203,6 +203,7 @@ const value = 1;
   assert.ok(extracted.includes("Heading"));
   assert.ok(extracted.includes("bold"));
   assert.ok(extracted.includes("[x]"));
+  assert.ok(!extracted.includes("• [x]"));
   assert.match(text, /xref\n0 \d+/);
   assert.ok(text.endsWith("%%EOF\n"));
 });

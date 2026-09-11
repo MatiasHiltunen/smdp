@@ -660,6 +660,14 @@ body.mode-editor .editor-pane-host {
   color: var(--text-secondary);
 }
 
+.markdown-viewer .task-list-item {
+  list-style: none;
+}
+
+.markdown-viewer .task-list-item::marker {
+  content: "";
+}
+
 .markdown-viewer input[type="checkbox"] {
   appearance: none;
   width: 1rem;

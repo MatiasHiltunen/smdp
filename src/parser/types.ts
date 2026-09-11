@@ -24,6 +24,7 @@ export interface ListMarker {
   indent: number;
   afterStart: number;
   afterEnd: number;
+  start?: number;
 }
 
 export interface UrlScan {
@@ -38,7 +39,7 @@ export type InlineToken =
   | { kind: 'rawHtml'; s: number; e: number }
   | { kind: 'img'; altS: number; altE: number; srcS: number; srcE: number }
   | { kind: 'link'; hrefS: number; hrefE: number; textS: number; textE: number }
-  | { kind: 'autolink'; s: number; e: number; isWww: boolean }
+  | { kind: 'autolink'; s: number; e: number; isWww?: boolean; isEmail?: boolean }
   | { kind: 'footnoteRef'; idS: number; idE: number }
   | { kind: 'emOpen' }
   | { kind: 'emClose' }
@@ -53,11 +54,11 @@ export type BlockEvent =
   | { type: 'bqClose' }
   | { type: 'hr' }
   | { type: 'heading'; level: number; s: number; e: number }
-  | { type: 'listOpen'; kind: 'ul' | 'ol'; indent: number }
+  | { type: 'listOpen'; kind: 'ul' | 'ol'; indent: number; start?: number }
   | { type: 'listItem'; s: number; e: number; task?: boolean; checked?: boolean }
   | { type: 'listClose'; kind: 'ul' | 'ol' }
   | { type: 'rawHtmlLine'; s: number; e: number }
-  | { type: 'paraLine'; s: number; e: number }
+  | { type: 'paraLine'; s: number; e: number; hardBreak?: boolean }
   | { type: 'codeOpen'; info?: FenceMeta }
   | { type: 'codeText'; s: number; e: number }
   | { type: 'codeClose' }

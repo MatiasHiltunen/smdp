@@ -1934,12 +1934,16 @@ function renderCanvas(
 
       case 'listOpen':
         closePara();
-        listStack.push({ kind: ev.kind, counter: 1 });
+        listStack.push({ kind: ev.kind, counter: ev.start ?? 1 });
         indent += INDENT;
         if (ev.kind === 'ol') {
           const font = getFontString(true, false, FONT_SIZE.base, false);
           ctx.font = font;
-          orderedMarkerWidths[listStack.length - 1] = measureWidth(ctx, '1.', font);
+          orderedMarkerWidths[listStack.length - 1] = measureWidth(
+            ctx,
+            `${ev.start ?? 1}.`,
+            font,
+          );
         }
         break;
 
@@ -1955,23 +1959,46 @@ function renderCanvas(
         const isOrdered = !!(top && top.kind === 'ol');
         let markerText = '';
         if (isOrdered) {
-          markerText = `${top.counter}.`;
-          const font = getFontString(true, false, baseSize, false);
-          ctx.font = font;
-          const measured = measureWidth(ctx, markerText, font);
-          const currentMax = orderedMarkerWidths[level] || 0;
-          if (measured > currentMax) orderedMarkerWidths[level] = measured;
+          if (!ev.task) {
+            markerText = `${top.counter}.`;
+            const font = getFontString(true, false, baseSize, false);
+            ctx.font = font;
+            const measured = measureWidth(ctx, markerText, font);
+            const currentMax = orderedMarkerWidths[level] || 0;
+            if (measured > currentMax) orderedMarkerWidths[level] = measured;
+          }
           top.counter += 1;
         }
 
-        const markerWidth = isOrdered
-          ? orderedMarkerWidths[level] || (markerText ? measureWidth(ctx, markerText, ctx.font) : BULLET_RADIUS * 2)
-          : BULLET_RADIUS * 2;
+        const taskBoxSize = Math.max(11, Math.round(baseSize * 0.82));
+        const markerWidth = ev.task
+          ? taskBoxSize
+          : isOrdered
+            ? orderedMarkerWidths[level] || (markerText ? measureWidth(ctx, markerText, ctx.font) : BULLET_RADIUS * 2)
+            : BULLET_RADIUS * 2;
         const availableWidth = maxWidth - (textStart - contentLeft) - infoOffset;
 
         if (!isMeasure) {
           ctx.fillStyle = themeColors.listMarker;
-          if (isOrdered) {
+          if (ev.task) {
+            const boxX = textStart - markerWidth - MARKER_GAP;
+            const boxY = y + Math.max(0, (baseSize - taskBoxSize) / 2);
+            ctx.save();
+            ctx.lineWidth = 1.5;
+            ctx.strokeStyle = themeColors.listMarker;
+            ctx.strokeRect(boxX, boxY, taskBoxSize, taskBoxSize);
+            if (ev.checked) {
+              const inset = Math.max(2, Math.round(taskBoxSize * 0.2));
+              ctx.fillStyle = themeColors.listMarker;
+              ctx.fillRect(
+                boxX + inset,
+                boxY + inset,
+                taskBoxSize - inset * 2,
+                taskBoxSize - inset * 2,
+              );
+            }
+            ctx.restore();
+          } else if (isOrdered) {
             ctx.font = ORDERED_MARKER_FONT;
             const markerX = textStart - markerWidth - MARKER_GAP;
             const markerY = y + baseSize * 0.5;

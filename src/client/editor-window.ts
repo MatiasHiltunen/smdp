@@ -60,6 +60,11 @@ type WindowRect = {
   height: number;
 };
 
+export type EditorWorkspaceDockLayout = {
+  placement: Exclude<EditorDockPlacement, "floating">;
+  size: number;
+};
+
 type ViewportSize = {
   width: number;
   height: number;
@@ -102,6 +107,18 @@ const DEFAULT_HEIGHT = 520;
 const DEFAULT_DOCK_HEIGHT = 360;
 const WINDOW_MARGIN = 16;
 const SNAP_THRESHOLD = 96;
+const EDITOR_DOCK_CLASSES = [
+  "editor-dock-left",
+  "editor-dock-right",
+  "editor-dock-top",
+  "editor-dock-bottom",
+] as const;
+const EDITOR_DOCK_PROPERTIES = [
+  "--editor-dock-left",
+  "--editor-dock-right",
+  "--editor-dock-top",
+  "--editor-dock-bottom",
+] as const;
 
 const DRAG_ICON_PATH =
   "M7 5a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3Zm0 5.5a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3Zm0 5.5a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3Zm10-11a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3Zm0 5.5a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3Zm0 5.5a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3Z";
@@ -152,6 +169,44 @@ function getViewportSize(): ViewportSize {
     width: window.innerWidth,
     height: window.innerHeight,
   };
+}
+
+function isEditorDockPlacement(value: unknown): value is EditorDockPlacement {
+  return value === "floating" || value === "left" || value === "right" ||
+    value === "top" || value === "bottom";
+}
+
+export function getEditorWorkspaceDockLayout(
+  open: boolean,
+  compact: boolean,
+  externalWindow: boolean,
+  placement: EditorDockPlacement,
+  rect: WindowRect,
+): EditorWorkspaceDockLayout | null {
+  if (!open || compact || externalWindow || placement === "floating") {
+    return null;
+  }
+  return {
+    placement,
+    size: placement === "left" || placement === "right"
+      ? rect.width
+      : rect.height,
+  };
+}
+
+function applyEditorWorkspaceDockLayout(
+  target: HTMLElement,
+  layout: EditorWorkspaceDockLayout | null,
+): void {
+  target.classList.remove(...EDITOR_DOCK_CLASSES);
+  for (const property of EDITOR_DOCK_PROPERTIES) {
+    target.style.removeProperty(property);
+  }
+  target.classList.toggle("has-docked-editor", layout !== null);
+  if (!layout) return;
+
+  target.classList.add(`editor-dock-${layout.placement}`);
+  target.style.setProperty(`--editor-dock-${layout.placement}`, `${layout.size}px`);
 }
 
 function clampDockWidth(width: number, viewport: ViewportSize): number {
@@ -251,7 +306,7 @@ function readPersistedState(): EditorWindowState | null {
       const parsed = JSON.parse(raw) as PersistedEditorWindowState;
       if (
         parsed &&
-        typeof parsed.dockPlacement === "string" &&
+        isEditorDockPlacement(parsed.dockPlacement) &&
         parsed.floatingRect &&
         typeof parsed.floatingRect.left === "number" &&
         typeof parsed.floatingRect.top === "number" &&
@@ -260,7 +315,12 @@ function readPersistedState(): EditorWindowState | null {
         typeof parsed.dockWidth === "number" &&
         typeof parsed.dockHeight === "number"
       ) {
-        return normalizeWindowState(parsed, viewport);
+        const normalized = normalizeWindowState(parsed, viewport);
+        if (normalized.dockPlacement === "floating") {
+          normalized.dockPlacement = "right";
+          normalized.dockWidth = normalized.floatingRect.width;
+        }
+        return normalized;
       }
     }
   } catch {
@@ -275,7 +335,7 @@ function readPersistedState(): EditorWindowState | null {
   const normalizedRect = constrainFloatingRect(legacyRect, viewport);
   return normalizeWindowState(
     {
-      dockPlacement: "floating",
+      dockPlacement: "right",
       floatingRect: normalizedRect,
       dockWidth: normalizedRect.width,
       dockHeight: normalizedRect.height,
@@ -377,6 +437,33 @@ export function detectEditorDockPlacement(
   edgeDistances.sort((left, right) => left.distance - right.distance);
   const nearest = edgeDistances[0];
   return nearest.distance <= threshold ? nearest.placement : "floating";
+}
+
+export function resolveEditorDropPlacement(
+  point: Point,
+  viewport: ViewportSize,
+  currentPlacement: EditorDockPlacement,
+  threshold: number = SNAP_THRESHOLD,
+): Exclude<EditorDockPlacement, "floating"> {
+  const detected = detectEditorDockPlacement(point, viewport, threshold);
+  if (detected !== "floating") return detected;
+  if (currentPlacement !== "floating") return currentPlacement;
+  return point.x < viewport.width / 2 ? "left" : "right";
+}
+
+export function getEditorDragSize(
+  placement: EditorDockPlacement,
+  activeRect: WindowRect,
+  floatingRect: WindowRect,
+): { width: number; height: number } {
+  return {
+    width: placement === "left" || placement === "right"
+      ? activeRect.width
+      : floatingRect.width,
+    height: placement === "top" || placement === "bottom"
+      ? activeRect.height
+      : floatingRect.height,
+  };
 }
 
 function updateTextareaPreservingSelection(
@@ -827,6 +914,17 @@ export function createEditorWindow(
 
     resizeHandle.hidden = isDocked || isCompact || !!options.externalWindow;
 
+    applyEditorWorkspaceDockLayout(
+      document.body,
+      getEditorWorkspaceDockLayout(
+        isOpen,
+        isCompact,
+        !!options.externalWindow,
+        state.dockPlacement,
+        activeRect,
+      ),
+    );
+
     if (isCompact || options.externalWindow) {
       root.style.removeProperty("left");
       root.style.removeProperty("top");
@@ -1118,42 +1216,44 @@ export function createEditorWindow(
         0.04,
         0.28,
       );
-      const dragWidth = templateRect.width;
-      const dragHeight = templateRect.height;
-      let finalPlacement: EditorDockPlacement = "floating";
+      const originalPlacement = state.dockPlacement;
+      const dragSize = getEditorDragSize(
+        originalPlacement,
+        activeRect,
+        templateRect,
+      );
+      let finalPlacement: Exclude<EditorDockPlacement, "floating"> =
+        originalPlacement === "floating" ? "right" : originalPlacement;
       let finalFloatingRect = templateRect;
+      let moved = false;
 
       const onMove = (moveEvent: PointerEvent): void => {
+        moved = true;
         const viewport = getViewportSize();
-        const nextPlacement = detectEditorDockPlacement(
+        const nextPlacement = resolveEditorDropPlacement(
           { x: moveEvent.clientX, y: moveEvent.clientY },
           viewport,
+          originalPlacement,
         );
         const nextFloatingRect = constrainFloatingRect(
           {
-            left: moveEvent.clientX - dragWidth * xRatio,
-            top: moveEvent.clientY - dragHeight * yRatio,
-            width: dragWidth,
-            height: dragHeight,
+            left: moveEvent.clientX - dragSize.width * xRatio,
+            top: moveEvent.clientY - dragSize.height * yRatio,
+            width: dragSize.width,
+            height: dragSize.height,
           },
           viewport,
         );
 
         finalFloatingRect = nextFloatingRect;
         state.floatingRect = nextFloatingRect;
-
-        if (nextPlacement === "floating") {
-          finalPlacement = "floating";
-          state.dockPlacement = "floating";
-          clearPreview();
-        } else {
-          finalPlacement = nextPlacement;
-          previewPlacement = nextPlacement;
-          previewRect = buildDockedEditorRect(nextPlacement, viewport, {
-            width: nextFloatingRect.width,
-            height: nextFloatingRect.height,
-          });
-        }
+        state.dockPlacement = "floating";
+        finalPlacement = nextPlacement;
+        previewPlacement = nextPlacement;
+        previewRect = buildDockedEditorRect(nextPlacement, viewport, {
+          width: nextFloatingRect.width,
+          height: nextFloatingRect.height,
+        });
 
         applyLayout();
       };
@@ -1162,16 +1262,18 @@ export function createEditorWindow(
         window.removeEventListener("pointermove", onMove);
         window.removeEventListener("pointerup", stop);
 
+        if (!moved) {
+          clearPreview();
+          applyLayout();
+          return;
+        }
+
         state.floatingRect = finalFloatingRect;
-        if (finalPlacement === "floating") {
-          state.dockPlacement = "floating";
+        state.dockPlacement = finalPlacement;
+        if (finalPlacement === "left" || finalPlacement === "right") {
+          state.dockWidth = finalFloatingRect.width;
         } else {
-          state.dockPlacement = finalPlacement;
-          if (finalPlacement === "left" || finalPlacement === "right") {
-            state.dockWidth = finalFloatingRect.width;
-          } else {
-            state.dockHeight = finalFloatingRect.height;
-          }
+          state.dockHeight = finalFloatingRect.height;
         }
         clearPreview();
         applyLayout();
@@ -1309,6 +1411,7 @@ export function createEditorWindow(
       }
       options.host.inert = false;
       options.host.removeAttribute("aria-hidden");
+      applyEditorWorkspaceDockLayout(document.body, null);
       options.host.replaceChildren();
     },
   };

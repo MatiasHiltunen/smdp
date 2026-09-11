@@ -2221,7 +2221,7 @@ class PdfBlockRenderer {
 
         case 'listOpen':
           this.closeParagraph();
-          this.listStack.push({ kind: ev.kind, counter: 1 });
+          this.listStack.push({ kind: ev.kind, counter: ev.start ?? 1 });
           this.indent += INDENT;
           break;
 
@@ -2250,7 +2250,11 @@ class PdfBlockRenderer {
             this.baseUrl,
             imageRenderer,
           );
-          para.addSpace(this.style());
+          if (ev.hardBreak) {
+            para.flush();
+          } else {
+            para.addSpace(this.style());
+          }
           break;
 
         case 'rawHtmlLine':
@@ -2367,7 +2371,7 @@ class PdfBlockRenderer {
 
         case 'listOpen':
           this.closeParagraph();
-          this.listStack.push({ kind: ev.kind, counter: 1 });
+          this.listStack.push({ kind: ev.kind, counter: ev.start ?? 1 });
           this.indent += INDENT;
           break;
 
@@ -2396,7 +2400,11 @@ class PdfBlockRenderer {
             this.baseUrl,
             imageRenderer,
           );
-          para.addSpace(this.style());
+          if (ev.hardBreak) {
+            para.flush();
+          } else {
+            para.addSpace(this.style());
+          }
           break;
         }
 
@@ -3146,13 +3154,15 @@ class PdfBlockRenderer {
     ev: { s: number; e: number; task?: boolean; checked?: boolean },
   ): void {
     const top = this.listStack[this.listStack.length - 1];
-    let marker = '• ';
-    if (top?.kind === 'ol') {
+    let marker: string;
+    if (ev.task) {
+      marker = ev.checked ? '[x] ' : '[ ] ';
+      if (top?.kind === 'ol') top.counter += 1;
+    } else if (top?.kind === 'ol') {
       marker = `${top.counter}. `;
       top.counter += 1;
-    }
-    if (ev.task) {
-      marker += ev.checked ? '[x] ' : '[ ] ';
+    } else {
+      marker = '• ';
     }
     const markerStyle = this.style({ font: 'bold', color: this.colors.accent });
     const markerBytes = TE.encode(marker);
@@ -3180,13 +3190,15 @@ class PdfBlockRenderer {
     imageRenderer: PdfInlineImageRendererAsync,
   ): Promise<void> {
     const top = this.listStack[this.listStack.length - 1];
-    let marker = '• ';
-    if (top?.kind === 'ol') {
+    let marker: string;
+    if (ev.task) {
+      marker = ev.checked ? '[x] ' : '[ ] ';
+      if (top?.kind === 'ol') top.counter += 1;
+    } else if (top?.kind === 'ol') {
       marker = `${top.counter}. `;
       top.counter += 1;
-    }
-    if (ev.task) {
-      marker += ev.checked ? '[x] ' : '[ ] ';
+    } else {
+      marker = '• ';
     }
     const markerStyle = this.style({ font: 'bold', color: this.colors.accent });
     const markerBytes = TE.encode(marker);

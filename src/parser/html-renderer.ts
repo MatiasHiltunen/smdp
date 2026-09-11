@@ -393,9 +393,12 @@ function renderInline(
       }
 
       case 'autolink': {
-        const hrefText = tok.isWww
-          ? 'https://' + decodeSpan(u8, tok.s, tok.e)
-          : decodeSpan(u8, tok.s, tok.e);
+        const label = decodeSpan(u8, tok.s, tok.e);
+        const hrefText = tok.isEmail
+          ? 'mailto:' + label
+          : tok.isWww
+            ? 'https://' + label
+            : label;
         const resolvedHref = resolveUrlRelativeToBase(hrefText, baseUrl);
         const allowed = urlAllowlist(resolvedHref);
         if (allowed) {
@@ -447,6 +450,7 @@ export async function renderHTMLFromBlocks(u8: Uint8Array, options: ParserOption
   // Lightweight list/bq tracking to add structure around items
   const listStack: ListStackItem[] = [];
   let paraOpen = false;
+  let paraHardBreak = false;
   let bqDepth = 0;
   let inCode = false;
   let codeBuffer: Array<{ s: number; e: number }> | null = null;
@@ -531,6 +535,7 @@ export async function renderHTMLFromBlocks(u8: Uint8Array, options: ParserOption
     if (paraOpen) {
       out.writeBytes(TAG.pClose);
       paraOpen = false;
+      paraHardBreak = false;
     }
   };
 
@@ -582,16 +587,22 @@ export async function renderHTMLFromBlocks(u8: Uint8Array, options: ParserOption
     }
   };
   
-  const openList = (kind: 'ul' | 'ol'): void => {
+  const openList = (kind: 'ul' | 'ol', start = 1): void => {
     listStack.push({ kind, liOpen: false });
-    out.writeBytes(kind === 'ul' ? TAG.ulOpen : TAG.olOpen);
+    if (kind === 'ul') {
+      out.writeBytes(TAG.ulOpen);
+    } else if (start === 1) {
+      out.writeBytes(TAG.olOpen);
+    } else {
+      out.writeAscii(`<ol start="${start}">\n`);
+    }
   };
   
-  const startLi = (): void => {
+  const startLi = (task: boolean): void => {
     const top = listStack[listStack.length - 1];
     if (!top) return;
     if (top.liOpen) out.writeBytes(TAG.liClose);
-    out.writeBytes(TAG.liOpen);
+    out.writeBytes(task ? TAG.taskLiOpen : TAG.liOpen);
     top.liOpen = true;
   };
 
@@ -629,14 +640,14 @@ export async function renderHTMLFromBlocks(u8: Uint8Array, options: ParserOption
 
       case 'listOpen':
         closePara();
-        openList(ev.kind);
+        openList(ev.kind, ev.start);
         break;
 
       case 'listItem':
-        startLi();
+        startLi(ev.task === true);
         writeSourceAnchor(ev.s);
         if (ev.task) {
-          out.writeAscii('<input type="checkbox" disabled');
+          out.writeAscii('<input class="task-list-item-checkbox" type="checkbox" disabled');
           if (ev.checked) out.writeAscii(' checked');
           out.writeAscii('> ');
         }
@@ -661,10 +672,11 @@ export async function renderHTMLFromBlocks(u8: Uint8Array, options: ParserOption
           out.writeBytes(TAG.pOpen);
           paraOpen = true;
         } else {
-          out.writeBytes(TAG.br);
+          out.writeBytes(paraHardBreak ? TAG.hardBreak : TAG.br);
         }
         writeSourceAnchor(ev.s);
         renderInline(u8, ev.s, ev.e, out, options, rawHtmlState);
+        paraHardBreak = ev.hardBreak === true;
         break;
 
       case 'rawHtmlLine':

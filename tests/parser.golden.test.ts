@@ -83,9 +83,9 @@ End of content`;
 <img alt="Alt text" src="https://example.com/image.png">
 <del>Strikethrough text</del></p>
 <ul>
-<li><input type="checkbox" disabled> Task list item (unchecked)
+<li class="task-list-item"><input class="task-list-item-checkbox" type="checkbox" disabled> Task list item (unchecked)
 </li>
-<li><input type="checkbox" disabled checked> Task list item (checked)
+<li class="task-list-item"><input class="task-list-item-checkbox" type="checkbox" disabled checked> Task list item (checked)
 </li>
 </ul>
 <table>
@@ -121,15 +121,15 @@ test("golden: nested lists with tasks", async () => {
 `;
 
   const expected = `<ul>
-<li><input type="checkbox" disabled checked> Top level task
+<li class="task-list-item"><input class="task-list-item-checkbox" type="checkbox" disabled checked> Top level task
 <ul>
-<li><input type="checkbox" disabled> Nested item
+<li class="task-list-item"><input class="task-list-item-checkbox" type="checkbox" disabled> Nested item
 </li>
-<li><input type="checkbox" disabled checked> Completed nested item
+<li class="task-list-item"><input class="task-list-item-checkbox" type="checkbox" disabled checked> Completed nested item
 </li>
 </ul>
 </li>
-<li><input type="checkbox" disabled> Another top level task
+<li class="task-list-item"><input class="task-list-item-checkbox" type="checkbox" disabled> Another top level task
 </li>
 </ul>`;
 
