@@ -13,8 +13,17 @@ const DEFAULT_WIDTH = 760;
 const MIN_WIDTH = 280;
 const MAX_WIDTH = 1600;
 const DEFAULT_MAX_COMMANDS = 50_000;
+const ABSOLUTE_MAX_COMMANDS = 200_000;
+const MAX_GRAPH_NODES = 16_384;
+const MAX_GRAPH_EDGES = 32_768;
+const MAX_GRAPH_RANK_WORK = 50_000;
+const MAX_PACKET_FIELDS = 4_096;
+const MAX_PACKET_BITS = 16_384;
+const MAX_PACKET_SEGMENTS = 8_192;
 const NODE_HEIGHT = 54;
 const NODE_GAP_Y = 44;
+
+class DiagramResourceLimitError extends Error {}
 
 type NodeShape = 'rect' | 'round' | 'ellipse' | 'diamond';
 
@@ -31,6 +40,8 @@ interface GraphEdge {
   readonly label: string;
   readonly dashed: boolean;
   readonly thick: boolean;
+  readonly markerEnd: boolean;
+  readonly bidirectional: boolean;
   readonly line: number;
 }
 
@@ -133,28 +144,41 @@ class SceneBuilder {
   readonly width: number;
   readonly measure: DiagramTextMeasure;
   private readonly maxCommands: number;
-  private limitReported = false;
+  private hardFailure = false;
 
   constructor(parsed: ParsedDiagram, options: DiagramRenderOptions) {
     this.width = clamp(options.width ?? DEFAULT_WIDTH, MIN_WIDTH, MAX_WIDTH);
     this.measure = options.measureText ?? approximateTextWidth;
-    this.maxCommands = options.maxCommands ?? DEFAULT_MAX_COMMANDS;
+    const configuredMaxCommands = options.maxCommands ?? DEFAULT_MAX_COMMANDS;
+    this.maxCommands = Number.isFinite(configuredMaxCommands)
+      ? clamp(Math.floor(configuredMaxCommands), 0, ABSOLUTE_MAX_COMMANDS)
+      : DEFAULT_MAX_COMMANDS;
     this.diagnostics = [...parsed.diagnostics];
   }
 
   add(command: DiagramSceneCommand): void {
+    if (this.hardFailure) return;
     if (this.commands.length < this.maxCommands) {
       this.commands.push(command);
       return;
     }
-    if (!this.limitReported) {
-      this.limitReported = true;
-      this.warn('Diagram scene command limit reached; rendering was truncated', 1);
-    }
+    this.fail(`Diagram scene exceeds the ${this.maxCommands}-command limit`, 1);
+    throw new DiagramResourceLimitError('Diagram scene command limit reached');
   }
 
   warn(message: string, line: number): void {
     this.diagnostics.push({ severity: 'warning', message, line, column: 1 });
+  }
+
+  fail(message: string, line: number): void {
+    if (this.hardFailure) return;
+    this.hardFailure = true;
+    this.commands.length = 0;
+    this.diagnostics.push({ severity: 'error', message, line, column: 1 });
+  }
+
+  get failed(): boolean {
+    return this.hardFailure;
   }
 
   text(
@@ -194,7 +218,7 @@ class SceneBuilder {
       height: Math.max(120, Math.ceil(height)),
       title: parsed.title,
       description: parsed.description,
-      commands: this.commands,
+      commands: this.hardFailure ? [] : this.commands,
       diagnostics: this.diagnostics,
       usesSimd: true,
     };
@@ -207,20 +231,106 @@ function addTitle(builder: SceneBuilder, parsed: ParsedDiagram): number {
   return 54;
 }
 
-function arrowOperator(value: string): { index: number; value: string } | null {
-  const operators = [
-    '<==>', '<-->', '<<-->>', '<->', '<|--', '--|>', '..|>', '-->>', '->>', '-->', '-.->',
-    '==>', '--x', '--o', 'o--o', 'x--x', '*--', '--*', 'o--', '--o', '<--', '---', '..>',
-    '->', '<-', '--', '==',
-  ];
-  let best: { index: number; value: string } | null = null;
-  for (const operator of operators) {
-    const index = value.indexOf(operator);
-    if (index >= 0 && (!best || index < best.index || (index === best.index && operator.length > best.value.length))) {
-      best = { index, value: operator };
+const EDGE_OPERATORS = [
+  '<<-->>', '<==>', '<-->', '<->', '<|--', '--|>', '..|>', '-->>', '->>', '-.->',
+  '==>', '-->', '--)', '--x', '--o', 'o--o', 'x--x', '*--', '--*', 'o--', '<--', '---', '..>',
+  '.->', '->', '<-', '-)', '-x', '-o', '-.', '--', '==',
+] as const;
+
+function scanTopLevel(
+  value: string,
+  visit: (index: number) => number | null,
+): void {
+  let quote = '';
+  let escaped = false;
+  let squareDepth = 0;
+  let roundDepth = 0;
+  let curlyDepth = 0;
+  let pipeDelimited = false;
+  for (let index = 0; index < value.length; index++) {
+    const character = value[index] ?? '';
+    if (quote) {
+      if (escaped) escaped = false;
+      else if (character === '\\') escaped = true;
+      else if (character === quote) quote = '';
+      continue;
+    }
+    if (character === '"' || character === "'") {
+      quote = character;
+      continue;
+    }
+    if (character === '[') squareDepth++;
+    else if (character === ']') squareDepth = Math.max(0, squareDepth - 1);
+    else if (character === '(') roundDepth++;
+    else if (character === ')') roundDepth = Math.max(0, roundDepth - 1);
+    else if (character === '{' && !/[o|}]/iu.test(value[index - 1] ?? '')) curlyDepth++;
+    else if (character === '}') curlyDepth = Math.max(0, curlyDepth - 1);
+    else if (
+      squareDepth === 0 && roundDepth === 0 && curlyDepth === 0 && character === '|' &&
+      (pipeDelimited || value.indexOf('|', index + 1) >= 0)
+    ) {
+      pipeDelimited = !pipeDelimited;
+    } else if (squareDepth === 0 && roundDepth === 0 && curlyDepth === 0 && !pipeDelimited) {
+      const skip = visit(index);
+      if (skip !== null) index += skip;
     }
   }
-  return best;
+}
+
+function splitTopLevel(value: string, delimiter: string): string[] {
+  const parts: string[] = [];
+  let start = 0;
+  scanTopLevel(value, (index) => {
+    if (!value.startsWith(delimiter, index)) return null;
+    parts.push(value.slice(start, index).trim());
+    start = index + delimiter.length;
+    return delimiter.length - 1;
+  });
+  parts.push(value.slice(start).trim());
+  return parts;
+}
+
+function graphChain(value: string): { parts: string[]; operators: string[] } | null {
+  const parts: string[] = [];
+  const operators: string[] = [];
+  let start = 0;
+  scanTopLevel(value, (index) => {
+    const operator = EDGE_OPERATORS.find((candidate) => value.startsWith(candidate, index));
+    if (!operator) return null;
+    parts.push(value.slice(start, index).trim());
+    operators.push(operator);
+    start = index + operator.length;
+    return operator.length - 1;
+  });
+  if (operators.length === 0) return null;
+  parts.push(value.slice(start).trim());
+  return { parts, operators };
+}
+
+function arrowOperator(value: string): { index: number; value: string } | null {
+  let found: { index: number; value: string } | null = null;
+  scanTopLevel(value, (index) => {
+    if (found) return null;
+    const operator = EDGE_OPERATORS.find((candidate) => value.startsWith(candidate, index));
+    if (!operator) return null;
+    found = { index, value: operator };
+    return operator.length - 1;
+  });
+  return found;
+}
+
+function graphEdgeStyle(operator: string): {
+  readonly reverse: boolean;
+  readonly markerEnd: boolean;
+  readonly bidirectional: boolean;
+} {
+  const bidirectional = operator.startsWith('<') && operator.endsWith('>');
+  const reverse = operator.startsWith('<') && !operator.endsWith('>');
+  return {
+    reverse,
+    markerEnd: operator.includes('>') || operator.includes('<'),
+    bidirectional,
+  };
 }
 
 function parseFunctionArguments(value: string): string[] {
@@ -270,15 +380,29 @@ function parseGraph(parsed: ParsedDiagram, builder: SceneBuilder): { nodes: Grap
   let generated = 0;
 
   const remember = (node: GraphNode | null): GraphNode | null => {
-    if (!node) return null;
+    if (!node || builder.failed) return null;
     const existing = nodes.get(node.id);
     if (existing) {
       if (node.label !== node.id) existing.label = node.label;
       if (node.shape !== 'round') existing.shape = node.shape;
       return existing;
     }
+    if (nodes.size >= MAX_GRAPH_NODES) {
+      builder.fail(`Graph exceeds the ${MAX_GRAPH_NODES}-node limit`, node.line);
+      return null;
+    }
     nodes.set(node.id, node);
     return node;
+  };
+
+  const addEdge = (edge: GraphEdge): boolean => {
+    if (builder.failed) return false;
+    if (edges.length >= MAX_GRAPH_EDGES) {
+      builder.fail(`Graph exceeds the ${MAX_GRAPH_EDGES}-edge limit`, edge.line);
+      return false;
+    }
+    edges.push(edge);
+    return true;
   };
 
   const edgeNode = (raw: string, line: number, side: 'from' | 'to'): GraphNode | null => {
@@ -293,7 +417,11 @@ function parseGraph(parsed: ParsedDiagram, builder: SceneBuilder): { nodes: Grap
     return nodeFromToken(raw, line);
   };
 
-  for (const line of parsed.body) {
+  const statements = parsed.body.flatMap((line) =>
+    splitTopLevel(line.trimmed, ';').map((text) => ({ ...line, text, trimmed: text })),
+  );
+  for (const line of statements) {
+    if (builder.failed) break;
     const text = line.trimmed;
     const lower = text.toLowerCase();
     if (
@@ -332,12 +460,14 @@ function parseGraph(parsed: ParsedDiagram, builder: SceneBuilder): { nodes: Grap
         const from = remember(fromId ? { id: fromId, label: fromId, shape: 'rect', line: line.line } : null);
         const to = remember(toId ? { id: toId, label: toId, shape: 'rect', line: line.line } : null);
         if (from && to) {
-          edges.push({
+          addEdge({
             from: from.id,
             to: to.id,
             label: cleanLabel(relationship[4] ?? ''),
             dashed: relationship[2].includes('..'),
             thick: false,
+            markerEnd: true,
+            bidirectional: false,
             line: line.line,
           });
         }
@@ -356,41 +486,77 @@ function parseGraph(parsed: ParsedDiagram, builder: SceneBuilder): { nodes: Grap
     if (args.length >= 2 && /^(rel|rel_u|rel_d|rel_l|rel_r|birel|rel_neighbor)$/u.test(callName)) {
       const from = remember({ id: args[0], label: args[0], shape: 'round', line: line.line });
       const to = remember({ id: args[1], label: args[1], shape: 'round', line: line.line });
-      if (from && to) edges.push({ from: from.id, to: to.id, label: args[2] ?? '', dashed: false, thick: false, line: line.line });
+      if (from && to) addEdge({
+        from: from.id,
+        to: to.id,
+        label: args[2] ?? '',
+        dashed: false,
+        thick: false,
+        markerEnd: true,
+        bidirectional: callName === 'birel',
+        line: line.line,
+      });
       continue;
     }
 
-    const operator = arrowOperator(text);
-    if (operator) {
-      const leftRaw = text.slice(0, operator.index).trim();
-      let rightRaw = text.slice(operator.index + operator.value.length).trim();
-      let label = '';
-      if (rightRaw.startsWith('|')) {
-        const endLabel = rightRaw.indexOf('|', 1);
-        if (endLabel > 0) {
-          label = cleanLabel(rightRaw.slice(1, endLabel));
-          rightRaw = rightRaw.slice(endLabel + 1).trim();
+    const chain = graphChain(text);
+    if (chain) {
+      const parts = [...chain.parts];
+      const operators = [...chain.operators];
+      const labels: string[] = [];
+      for (let index = 0; index + 1 < operators.length;) {
+        const isTextLabel =
+          (operators[index] === '--' && operators[index + 1] === '-->') ||
+          (operators[index] === '==' && operators[index + 1] === '==>') ||
+          (operators[index] === '-.' && operators[index + 1] === '.->');
+        if (!isTextLabel) {
+          index++;
+          continue;
         }
-      } else {
-        const colon = rightRaw.lastIndexOf(':');
-        if (colon > 0 && (parsed.kind === 'er' || parsed.kind === 'state' || parsed.kind === 'class')) {
-          label = cleanLabel(rightRaw.slice(colon + 1));
-          rightRaw = rightRaw.slice(0, colon).trim();
+        labels[index] = cleanLabel(parts[index + 1]);
+        parts.splice(index + 1, 1);
+        operators.splice(index, 2, operators[index + 1]);
+      }
+      for (let index = 1; index < parts.length; index++) {
+        if (!parts[index].startsWith('|')) continue;
+        const endLabel = parts[index].indexOf('|', 1);
+        if (endLabel <= 0) continue;
+        labels[index - 1] = cleanLabel(parts[index].slice(1, endLabel));
+        parts[index] = parts[index].slice(endLabel + 1).trim();
+      }
+      if (parsed.kind === 'er' || parsed.kind === 'state' || parsed.kind === 'class') {
+        const finalPart = parts.at(-1) ?? '';
+        const colon = finalPart.lastIndexOf(':');
+        if (colon > 0) {
+          labels[operators.length - 1] = cleanLabel(finalPart.slice(colon + 1));
+          parts[parts.length - 1] = finalPart.slice(0, colon).trim();
         }
       }
-      const left = remember(edgeNode(leftRaw, line.line, 'from'));
-      const right = remember(edgeNode(rightRaw, line.line, 'to'));
-      if (left && right) {
-        edges.push({
-          from: left.id,
-          to: right.id,
-          label,
-          dashed: operator.value.includes('.'),
-          thick: operator.value.includes('='),
-          line: line.line,
-        });
-        continue;
+      const levels = parts.map((part, partIndex) =>
+        splitTopLevel(part, '&')
+          .map((token) => remember(edgeNode(token, line.line, partIndex === 0 ? 'from' : 'to')))
+          .filter((node): node is GraphNode => node !== null),
+      );
+      let edgeCount = 0;
+      edgeLevels: for (let index = 0; index < operators.length; index++) {
+        const style = graphEdgeStyle(operators[index]);
+        for (const left of levels[index] ?? []) {
+          for (const right of levels[index + 1] ?? []) {
+            if (!addEdge({
+              from: style.reverse ? right.id : left.id,
+              to: style.reverse ? left.id : right.id,
+              label: labels[index] ?? '',
+              dashed: operators[index].includes('.'),
+              thick: operators[index].includes('='),
+              markerEnd: style.markerEnd,
+              bidirectional: style.bidirectional,
+              line: line.line,
+            })) break edgeLevels;
+            edgeCount++;
+          }
+        }
       }
+      if (edgeCount > 0) continue;
     }
 
     const brace = text.indexOf('{');
@@ -413,19 +579,42 @@ function parseGraph(parsed: ParsedDiagram, builder: SceneBuilder): { nodes: Grap
   return { nodes: [...nodes.values()], edges };
 }
 
-function graphRanks(nodes: readonly GraphNode[], edges: readonly GraphEdge[]): Map<string, number> {
+function graphRanks(
+  nodes: readonly GraphNode[],
+  edges: readonly GraphEdge[],
+  builder: SceneBuilder,
+): Map<string, number> {
   const ranks = new Map(nodes.map((node) => [node.id, 0]));
-  for (let pass = 0; pass < nodes.length; pass++) {
-    let changed = false;
-    for (const edge of edges) {
-      const from = ranks.get(edge.from) ?? 0;
-      const to = ranks.get(edge.to) ?? 0;
-      if (edge.from !== edge.to && to <= from && from + 1 < nodes.length) {
-        ranks.set(edge.to, from + 1);
-        changed = true;
-      }
+  const adjacency = new Map(nodes.map((node) => [node.id, [] as GraphEdge[]]));
+  const indegree = new Map(nodes.map((node) => [node.id, 0]));
+  let work = nodes.length;
+  for (const edge of edges) {
+    if (++work > MAX_GRAPH_RANK_WORK) {
+      builder.fail(`Graph ranking exceeds the ${MAX_GRAPH_RANK_WORK}-operation limit`, edge.line);
+      return ranks;
     }
-    if (!changed) break;
+    if (edge.from === edge.to) continue;
+    adjacency.get(edge.from)?.push(edge);
+    indegree.set(edge.to, (indegree.get(edge.to) ?? 0) + 1);
+  }
+  const queue = nodes.filter((node) => (indegree.get(node.id) ?? 0) === 0).map((node) => node.id);
+  for (let cursor = 0; cursor < queue.length; cursor++) {
+    const fromId = queue[cursor];
+    if (++work > MAX_GRAPH_RANK_WORK) {
+      builder.fail(`Graph ranking exceeds the ${MAX_GRAPH_RANK_WORK}-operation limit`, 1);
+      return ranks;
+    }
+    const fromRank = ranks.get(fromId) ?? 0;
+    for (const edge of adjacency.get(fromId) ?? []) {
+      if (++work > MAX_GRAPH_RANK_WORK) {
+        builder.fail(`Graph ranking exceeds the ${MAX_GRAPH_RANK_WORK}-operation limit`, edge.line);
+        return ranks;
+      }
+      ranks.set(edge.to, Math.max(ranks.get(edge.to) ?? 0, fromRank + 1));
+      const remaining = (indegree.get(edge.to) ?? 1) - 1;
+      indegree.set(edge.to, remaining);
+      if (remaining === 0) queue.push(edge.to);
+    }
   }
   return ranks;
 }
@@ -481,13 +670,15 @@ function renderNode(builder: SceneBuilder, node: PositionedNode, paletteIndex: n
 function renderGraph(parsed: ParsedDiagram, builder: SceneBuilder): DiagramScene {
   const titleBottom = addTitle(builder, parsed);
   const graph = parseGraph(parsed, builder);
+  if (builder.failed) return builder.finish(parsed, titleBottom + 72);
   if (graph.nodes.length === 0) {
     builder.warn('The diagram contains no renderable nodes', 1);
     builder.text(builder.width / 2, titleBottom + 36, 'No diagram content', 14, 'middle', 500, 'muted');
     return builder.finish(parsed, titleBottom + 72);
   }
 
-  const ranks = graphRanks(graph.nodes, graph.edges);
+  const ranks = graphRanks(graph.nodes, graph.edges, builder);
+  if (builder.failed) return builder.finish(parsed, titleBottom + 72);
   const byRank = new Map<number, GraphNode[]>();
   for (const node of graph.nodes) {
     const rank = ranks.get(node.id) ?? 0;
@@ -573,8 +764,15 @@ function renderGraph(parsed: ParsedDiagram, builder: SceneBuilder): DiagramScene
     }
     builder.add({
       type: 'line', x1, y1, x2, y2, stroke: 'border', strokeWidth: edge.thick ? 2.5 : 1.5,
-      markerEnd: true, ...(edge.dashed ? { dash: [6, 5] } : {}),
+      markerEnd: edge.markerEnd, ...(edge.dashed ? { dash: [6, 5] } : {}),
     });
+    if (edge.bidirectional) {
+      builder.add({
+        type: 'line', x1: x2, y1: y2, x2: x1, y2: y1, stroke: 'border',
+        strokeWidth: edge.thick ? 2.5 : 1.5, markerEnd: true,
+        ...(edge.dashed ? { dash: [6, 5] } : {}),
+      });
+    }
     if (edge.label) {
       const mx = (x1 + x2) / 2;
       const my = (y1 + y2) / 2;
@@ -589,28 +787,66 @@ function renderGraph(parsed: ParsedDiagram, builder: SceneBuilder): DiagramScene
   return builder.finish(parsed, bottom + 32);
 }
 
-function parseSequenceMessage(text: string): { from: string; to: string; label: string; dashed: boolean } | null {
+interface SequenceMessage {
+  readonly kind: 'message';
+  readonly from: string;
+  readonly to: string;
+  readonly label: string;
+  readonly dashed: boolean;
+  readonly activation: 'activate' | 'deactivate' | null;
+  readonly number: number | null;
+  readonly line: number;
+}
+
+interface SequenceNote {
+  readonly kind: 'note';
+  readonly placement: 'left' | 'right' | 'over';
+  readonly targets: readonly string[];
+  readonly label: string;
+  readonly line: number;
+}
+
+interface SequenceActivation {
+  readonly kind: 'activation';
+  readonly participant: string;
+  readonly activate: boolean;
+  readonly line: number;
+}
+
+type SequenceItem = SequenceMessage | SequenceNote | SequenceActivation;
+
+function parseSequenceMessage(text: string): Omit<SequenceMessage, 'kind' | 'number' | 'line'> | null {
   const colon = text.indexOf(':');
   if (colon < 0) return null;
   const head = text.slice(0, colon).trim();
   const operator = arrowOperator(head);
   if (!operator) return null;
   const from = firstIdentifier(head.slice(0, operator.index));
-  const to = firstIdentifier(head.slice(operator.index + operator.value.length));
+  let destination = head.slice(operator.index + operator.value.length).trim();
+  let activation: SequenceMessage['activation'] = null;
+  if (destination.startsWith('+')) {
+    activation = 'activate';
+    destination = destination.slice(1).trim();
+  } else if (destination.startsWith('-')) {
+    activation = 'deactivate';
+    destination = destination.slice(1).trim();
+  }
+  const to = firstIdentifier(destination);
   if (!from || !to) return null;
   return {
     from,
     to,
     label: cleanLabel(text.slice(colon + 1)),
     dashed: operator.value.includes('--') || operator.value.includes('.'),
+    activation,
   };
 }
 
 function renderSequence(parsed: ParsedDiagram, builder: SceneBuilder): DiagramScene {
   const titleBottom = addTitle(builder, parsed);
   const participants = new Map<string, string>();
-  const messages: Array<{ from: string; to: string; label: string; dashed: boolean; line: number }> = [];
-  const notes: Array<{ label: string; line: number }> = [];
+  const timeline: SequenceItem[] = [];
+  let autoNumber: { next: number; step: number } | null = null;
   for (const line of parsed.body) {
     const lower = line.trimmed.toLowerCase();
     if (lower.startsWith('participant ') || lower.startsWith('actor ')) {
@@ -621,16 +857,63 @@ function renderSequence(parsed: ParsedDiagram, builder: SceneBuilder): DiagramSc
       if (id) participants.set(id, label || id);
       continue;
     }
+    if (lower.startsWith('autonumber')) {
+      const tokens = line.trimmed.slice('autonumber'.length).trim().split(/\s+/u).filter(Boolean);
+      if (tokens[0]?.toLowerCase() === 'off') {
+        autoNumber = null;
+      } else {
+        const start = tokens[0] === undefined ? 1 : finiteNumber(tokens[0]);
+        const step = tokens[1] === undefined ? 1 : finiteNumber(tokens[1]);
+        if (start !== null && step !== null) autoNumber = { next: start, step };
+        else builder.warn('Sequence autonumber expects numeric start and step values', line.line);
+      }
+      continue;
+    }
+    const activationDirective = /^(activate|deactivate)\s+(.+)$/iu.exec(line.trimmed);
+    if (activationDirective) {
+      const id = firstIdentifier(activationDirective[2]);
+      if (id) {
+        if (!participants.has(id)) participants.set(id, id);
+        timeline.push({
+          kind: 'activation',
+          participant: id,
+          activate: activationDirective[1].toLowerCase() === 'activate',
+          line: line.line,
+        });
+      }
+      continue;
+    }
     const message = parseSequenceMessage(line.trimmed);
     if (message) {
       if (!participants.has(message.from)) participants.set(message.from, message.from);
       if (!participants.has(message.to)) participants.set(message.to, message.to);
-      messages.push({ ...message, line: line.line });
+      const number = autoNumber?.next ?? null;
+      if (autoNumber) autoNumber.next += autoNumber.step;
+      timeline.push({ kind: 'message', ...message, number, line: line.line });
       continue;
     }
-    if (lower.startsWith('note ') || lower.startsWith('loop ') || lower.startsWith('alt ') || lower.startsWith('opt ') || lower.startsWith('par ') || lower.startsWith('critical ')) {
+    const note = /^note\s+(right of|left of|over)\s+([^:]+)\s*:\s*(.*)$/iu.exec(line.trimmed);
+    if (note) {
+      const targets = note[2].split(',').map(firstIdentifier).filter(Boolean);
+      for (const id of targets) if (!participants.has(id)) participants.set(id, id);
+      timeline.push({
+        kind: 'note',
+        placement: note[1].toLowerCase().startsWith('right') ? 'right' : note[1].toLowerCase().startsWith('left') ? 'left' : 'over',
+        targets,
+        label: cleanLabel(note[3]),
+        line: line.line,
+      });
+      continue;
+    }
+    if (lower.startsWith('loop ') || lower.startsWith('alt ') || lower.startsWith('opt ') || lower.startsWith('par ') || lower.startsWith('critical ')) {
       const colon = line.trimmed.indexOf(':');
-      notes.push({ label: cleanLabel(colon >= 0 ? line.trimmed.slice(colon + 1) : line.trimmed), line: line.line });
+      timeline.push({
+        kind: 'note',
+        placement: 'over',
+        targets: [],
+        label: cleanLabel(colon >= 0 ? line.trimmed.slice(colon + 1) : line.trimmed),
+        line: line.line,
+      });
     }
   }
   if (participants.size === 0) {
@@ -646,7 +929,50 @@ function renderSequence(parsed: ParsedDiagram, builder: SceneBuilder): DiagramSc
   const headerY = titleBottom + 30;
   const startY = headerY + 46;
   const rowHeight = 64;
-  const bottom = startY + Math.max(messages.length, 1) * rowHeight + notes.length * 36 + 28;
+  const positioned: Array<{ item: SequenceMessage | SequenceNote; y: number }> = [];
+  const active = new Map<string, Array<{ y: number; depth: number; line: number }>>();
+  const activationSpans: Array<{ participant: string; y1: number; y2: number; depth: number }> = [];
+  let y = startY;
+  const closeActivation = (participant: string, endY: number, line: number): void => {
+    const stack = active.get(participant);
+    const start = stack?.pop();
+    if (!start) {
+      builder.warn(`Sequence deactivates ${participant} without a matching activation`, line);
+      return;
+    }
+    activationSpans.push({ participant, y1: start.y, y2: Math.max(start.y + 10, endY), depth: start.depth });
+  };
+  for (const item of timeline) {
+    if (item.kind === 'activation') {
+      if (item.activate) {
+        const stack = active.get(item.participant) ?? [];
+        stack.push({ y, depth: stack.length, line: item.line });
+        active.set(item.participant, stack);
+      } else {
+        closeActivation(item.participant, y, item.line);
+      }
+      continue;
+    }
+    positioned.push({ item, y });
+    if (item.kind === 'message') {
+      if (item.activation === 'activate') {
+        const stack = active.get(item.to) ?? [];
+        stack.push({ y, depth: stack.length, line: item.line });
+        active.set(item.to, stack);
+      } else if (item.activation === 'deactivate') {
+        closeActivation(item.from, y, item.line);
+      }
+      y += rowHeight;
+    } else {
+      y += 48;
+    }
+  }
+  const bottom = Math.max(y, startY + rowHeight) + 28;
+  for (const [participant, stack] of active) {
+    for (const start of stack) {
+      activationSpans.push({ participant, y1: start.y, y2: bottom, depth: start.depth });
+    }
+  }
   for (let index = 0; index < ids.length; index++) {
     const id = ids[index];
     const x = xById.get(id) ?? 0;
@@ -655,19 +981,49 @@ function renderSequence(parsed: ParsedDiagram, builder: SceneBuilder): DiagramSc
     builder.text(x, headerY + 22, participants.get(id) ?? id, 12, 'middle', 600, 'text', boxWidth - 10);
     builder.add({ type: 'line', x1: x, y1: headerY + 34, x2: x, y2: bottom, stroke: 'border', strokeWidth: 1, dash: [5, 5] });
   }
-  let y = startY;
-  for (const message of messages) {
-    const x1 = xById.get(message.from) ?? left;
-    const x2 = xById.get(message.to) ?? builder.width - left;
-    builder.add({ type: 'line', x1, y1: y, x2, y2: y, stroke: 'accent', strokeWidth: 1.5, markerEnd: true, ...(message.dashed ? { dash: [6, 4] } : {}) });
-    builder.text((x1 + x2) / 2, y - 9, message.label, 11, 'middle', 500, 'text', Math.abs(x2 - x1) - 14);
-    y += rowHeight;
+  for (const span of activationSpans) {
+    const x = (xById.get(span.participant) ?? builder.width / 2) + span.depth * 4;
+    builder.add({
+      type: 'rect', x: x - 5, y: span.y1, width: 10, height: Math.max(10, span.y2 - span.y1),
+      radius: 2, fill: 'surfaceAlt', stroke: 'accent', strokeWidth: 1,
+    });
   }
-  for (const note of notes) {
-    const width = clamp(builder.measure(note.label, 11, 500) + 20, 90, builder.width - 70);
-    builder.add({ type: 'rect', x: (builder.width - width) / 2, y: y - 18, width, height: 30, radius: 5, fill: 'surfaceAlt', stroke: 'border', strokeWidth: 1 });
-    builder.text(builder.width / 2, y + 1, note.label, 11, 'middle', 500, 'text', width - 12);
-    y += 36;
+  for (const entry of positioned) {
+    if (entry.item.kind === 'message') {
+      const message = entry.item;
+      const x1 = xById.get(message.from) ?? left;
+      const x2 = xById.get(message.to) ?? builder.width - left;
+      const label = message.number === null ? message.label : `${message.number}. ${message.label}`;
+      if (x1 === x2) {
+        const loopWidth = Math.min(34, Math.max(20, builder.width - x1 - 10));
+        builder.add({
+          type: 'polyline',
+          points: [
+            { x: x1, y: entry.y }, { x: x1 + loopWidth, y: entry.y },
+            { x: x1 + loopWidth, y: entry.y + 24 }, { x: x1, y: entry.y + 24 },
+          ],
+          fill: 'none', stroke: 'accent', strokeWidth: 1.5, markerEnd: true,
+          ...(message.dashed ? { dash: [6, 4] } : {}),
+        });
+        builder.text(x1 + loopWidth + 5, entry.y + 15, label, 11, 'start', 500, 'text', Math.max(24, builder.width - x1 - loopWidth - 12));
+      } else {
+        builder.add({ type: 'line', x1, y1: entry.y, x2, y2: entry.y, stroke: 'accent', strokeWidth: 1.5, markerEnd: true, ...(message.dashed ? { dash: [6, 4] } : {}) });
+        builder.text((x1 + x2) / 2, entry.y - 9, label, 11, 'middle', 500, 'text', Math.max(24, Math.abs(x2 - x1) - 14));
+      }
+      continue;
+    }
+    const note = entry.item;
+    const width = clamp(builder.measure(note.label, 11, 500) + 20, 90, builder.width - 36);
+    const targetXs = note.targets.map((id) => xById.get(id)).filter((value): value is number => value !== undefined);
+    const targetX = targetXs.length > 0 ? targetXs.reduce((sum, value) => sum + value, 0) / targetXs.length : builder.width / 2;
+    const preferredX = note.placement === 'right'
+      ? targetX + width / 2 + 14
+      : note.placement === 'left'
+        ? targetX - width / 2 - 14
+        : targetX;
+    const centerX = clamp(preferredX, width / 2 + 8, builder.width - width / 2 - 8);
+    builder.add({ type: 'rect', x: centerX - width / 2, y: entry.y - 18, width, height: 32, radius: 5, fill: 'surfaceAlt', stroke: 'border', strokeWidth: 1 });
+    builder.text(centerX, entry.y + 2, note.label, 11, 'middle', 500, 'text', width - 12);
   }
   return builder.finish(parsed, bottom + 18);
 }
@@ -868,20 +1224,67 @@ function renderQuadrant(parsed: ParsedDiagram, builder: SceneBuilder): DiagramSc
 
 function renderRadar(parsed: ParsedDiagram, builder: SceneBuilder): DiagramScene {
   const titleBottom = addTitle(builder, parsed);
-  let axes: string[] = [];
-  const curves: number[][] = [];
+  let axes: Array<{ id: string; label: string }> = [];
+  const curveSources: Array<{ label: string; values: string[]; line: number }> = [];
   for (const line of parsed.body) {
     const lower = line.trimmed.toLowerCase();
     if (lower.startsWith('axis ')) {
-      const open = line.trimmed.indexOf('[');
-      const close = line.trimmed.lastIndexOf(']');
-      if (open >= 0 && close > open) axes = line.trimmed.slice(open + 1, close).split(',').map(cleanLabel);
+      let source = line.trimmed.slice(5).trim();
+      if (source.startsWith('[') && source.endsWith(']')) source = source.slice(1, -1);
+      axes = splitTopLevel(source, ',').map((token, index) => {
+        const id = firstIdentifier(token) || `axis${index + 1}`;
+        const suffix = token.slice(id.length).trim();
+        return { id, label: suffix ? cleanLabel(suffix) : cleanLabel(id) };
+      }).filter((axis) => Boolean(axis.label));
     }
-    if (lower.startsWith('curve ')) curves.push(numberArray(line.trimmed));
+    if (lower.startsWith('curve ')) {
+      const source = line.trimmed.slice(6).trim();
+      const curlyOpen = source.indexOf('{');
+      const curlyClose = source.lastIndexOf('}');
+      const squareOpen = source.indexOf('[');
+      const squareClose = source.lastIndexOf(']');
+      const open = curlyOpen >= 0 ? curlyOpen : squareOpen;
+      const close = curlyOpen >= 0 ? curlyClose : squareClose;
+      if (open >= 0 && close > open) {
+        const declaration = source.slice(0, open).trim();
+        const id = firstIdentifier(declaration);
+        const suffix = declaration.slice(id.length).trim();
+        curveSources.push({
+          label: (suffix ? cleanLabel(suffix) : cleanLabel(id)) || `Curve ${curveSources.length + 1}`,
+          values: splitTopLevel(source.slice(open + 1, close), ','),
+          line: line.line,
+        });
+      } else {
+        builder.warn('Radar curve must use the Mermaid curve name{value, ...} form', line.line);
+      }
+    }
   }
-  const count = Math.max(axes.length, ...curves.map((curve) => curve.length), 3);
-  if (axes.length === 0) axes = Array.from({ length: count }, (_, index) => `Axis ${index + 1}`);
-  const all = curves.flat();
+  const count = Math.max(axes.length, ...curveSources.map((curve) => curve.values.length), 3);
+  if (axes.length === 0) {
+    axes = Array.from({ length: count }, (_, index) => ({ id: `axis${index + 1}`, label: `Axis ${index + 1}` }));
+  }
+  const curves = curveSources.map((curve) => {
+    const keyed = curve.values.some((value) => value.includes(':'));
+    if (!keyed) {
+      return {
+        label: curve.label,
+        values: curve.values.map(finiteNumber).filter((value): value is number => value !== null),
+        line: curve.line,
+      };
+    }
+    const values = Array.from({ length: axes.length }, () => 0);
+    for (const entry of curve.values) {
+      const colon = entry.indexOf(':');
+      if (colon <= 0) continue;
+      const key = cleanLabel(entry.slice(0, colon));
+      const value = finiteNumber(entry.slice(colon + 1));
+      const axisIndex = axes.findIndex((axis) => axis.id === key || axis.label === key);
+      if (axisIndex >= 0 && value !== null) values[axisIndex] = value;
+      else builder.warn(`Radar curve references an unknown or invalid axis: ${key}`, curve.line);
+    }
+    return { label: curve.label, values, line: curve.line };
+  });
+  const all = curves.flatMap((curve) => curve.values);
   const max = Math.max(1, ...all);
   const radius = clamp(builder.width * 0.28, 85, 180);
   const cx = builder.width / 2;
@@ -897,14 +1300,24 @@ function renderRadar(parsed: ParsedDiagram, builder: SceneBuilder): DiagramScene
     const edge = point(index);
     builder.add({ type: 'line', x1: cx, y1: cy, x2: edge.x, y2: edge.y, stroke: 'border', strokeWidth: 0.7 });
     const label = point(index, 1.13);
-    builder.text(label.x, label.y + 4, axes[index] ?? `Axis ${index + 1}`, 10, 'middle', 500, 'muted', 90);
+    builder.text(label.x, label.y + 4, axes[index]?.label ?? `Axis ${index + 1}`, 10, 'middle', 500, 'muted', 90);
   }
   for (let curveIndex = 0; curveIndex < curves.length; curveIndex++) {
-    const values = curves[curveIndex];
+    const values = curves[curveIndex].values;
     builder.add({ type: 'polygon', points: Array.from({ length: count }, (_, index) => point(index, clamp((values[index] ?? 0) / max, 0, 1))), fill: `palette${curveIndex % 6}` as 'palette0', stroke: `palette${curveIndex % 6}` as 'palette0', strokeWidth: 1.7, opacity: 0.2 });
   }
+  const legendY = cy + radius + 28;
+  for (let curveIndex = 0; curveIndex < curves.length; curveIndex++) {
+    const row = Math.floor(curveIndex / 3);
+    const column = curveIndex % 3;
+    const slotWidth = (builder.width - 40) / 3;
+    const x = 20 + column * slotWidth;
+    const y = legendY + row * 24;
+    builder.add({ type: 'rect', x, y: y - 10, width: 12, height: 12, radius: 2, fill: `palette${curveIndex % 6}` as 'palette0' });
+    builder.text(x + 18, y, curves[curveIndex].label, 10, 'start', 500, 'text', slotWidth - 22);
+  }
   if (curves.length === 0) builder.warn('Radar chart contains no curve values', 1);
-  return builder.finish(parsed, cy + radius + 46);
+  return builder.finish(parsed, legendY + Math.ceil(curves.length / 3) * 24 + 16);
 }
 
 function renderSankey(parsed: ParsedDiagram, builder: SceneBuilder): DiagramScene {
@@ -1068,6 +1481,14 @@ function renderPacket(parsed: ParsedDiagram, builder: SceneBuilder): DiagramScen
     if (range[0] === null) continue;
     const start = Math.max(0, Math.floor(range[0]));
     const end = Math.max(start, Math.floor(range[1] ?? start));
+    if (end >= MAX_PACKET_BITS) {
+      builder.fail(`Packet bit range exceeds the ${MAX_PACKET_BITS}-bit limit`, line.line);
+      return builder.finish(parsed, titleBottom + 80);
+    }
+    if (fields.length >= MAX_PACKET_FIELDS) {
+      builder.fail(`Packet diagram exceeds the ${MAX_PACKET_FIELDS}-field limit`, line.line);
+      return builder.finish(parsed, titleBottom + 80);
+    }
     fields.push({ start, end, label: cleanLabel(line.trimmed.slice(colon + 1)), line: line.line });
   }
   if (fields.length === 0) {
@@ -1080,9 +1501,14 @@ function renderPacket(parsed: ParsedDiagram, builder: SceneBuilder): DiagramScen
   const bitsPerRow = 32;
   const rows = Math.floor(Math.max(...fields.map((field) => field.end)) / bitsPerRow) + 1;
   const top = titleBottom + 28;
+  let segments = 0;
   for (const field of fields) {
     let bit = field.start;
     while (bit <= field.end) {
+      if (++segments > MAX_PACKET_SEGMENTS) {
+        builder.fail(`Packet expansion exceeds the ${MAX_PACKET_SEGMENTS}-segment limit`, field.line);
+        return builder.finish(parsed, titleBottom + 80);
+      }
       const row = Math.floor(bit / bitsPerRow);
       const rowEnd = Math.min(field.end, (row + 1) * bitsPerRow - 1);
       const localStart = bit % bitsPerRow;
@@ -1204,53 +1630,58 @@ function renderGenericCards(parsed: ParsedDiagram, builder: SceneBuilder): Diagr
 
 export function buildDiagramScene(parsed: ParsedDiagram, options: DiagramRenderOptions = {}): DiagramScene {
   const builder = new SceneBuilder(parsed, options);
-  switch (parsed.kind) {
-    case 'sequence':
-    case 'zenuml':
-      return renderSequence(parsed, builder);
-    case 'journey':
-    case 'gantt':
-    case 'timeline':
-    case 'gitGraph':
-    case 'kanban':
-    case 'swimlanes':
-      return renderLanes(parsed, builder);
-    case 'pie':
-      return renderPie(parsed, builder);
-    case 'quadrant':
-      return renderQuadrant(parsed, builder);
-    case 'xychart':
-      return renderXY(parsed, builder);
-    case 'radar':
-      return renderRadar(parsed, builder);
-    case 'sankey':
-      return renderSankey(parsed, builder);
-    case 'treemap':
-      return renderTreemap(parsed, builder);
-    case 'venn':
-      return renderVenn(parsed, builder);
-    case 'mindmap':
-    case 'treeView':
-    case 'ishikawa':
-      return renderTree(parsed, builder);
-    case 'packet':
-      return renderPacket(parsed, builder);
-    case 'wardley':
-      return renderWardley(parsed, builder);
-    case 'cynefin':
-      return renderCynefin(parsed, builder);
-    case 'railroad':
-      return renderRailroad(parsed, builder);
-    case 'eventModeling':
-      return renderGenericCards(parsed, builder);
-    case 'flowchart':
-    case 'class':
-    case 'state':
-    case 'er':
-    case 'requirement':
-    case 'c4':
-    case 'block':
-    case 'architecture':
-      return renderGraph(parsed, builder);
+  try {
+    switch (parsed.kind) {
+      case 'sequence':
+      case 'zenuml':
+        return renderSequence(parsed, builder);
+      case 'journey':
+      case 'gantt':
+      case 'timeline':
+      case 'gitGraph':
+      case 'kanban':
+      case 'swimlanes':
+        return renderLanes(parsed, builder);
+      case 'pie':
+        return renderPie(parsed, builder);
+      case 'quadrant':
+        return renderQuadrant(parsed, builder);
+      case 'xychart':
+        return renderXY(parsed, builder);
+      case 'radar':
+        return renderRadar(parsed, builder);
+      case 'sankey':
+        return renderSankey(parsed, builder);
+      case 'treemap':
+        return renderTreemap(parsed, builder);
+      case 'venn':
+        return renderVenn(parsed, builder);
+      case 'mindmap':
+      case 'treeView':
+      case 'ishikawa':
+        return renderTree(parsed, builder);
+      case 'packet':
+        return renderPacket(parsed, builder);
+      case 'wardley':
+        return renderWardley(parsed, builder);
+      case 'cynefin':
+        return renderCynefin(parsed, builder);
+      case 'railroad':
+        return renderRailroad(parsed, builder);
+      case 'eventModeling':
+        return renderGenericCards(parsed, builder);
+      case 'flowchart':
+      case 'class':
+      case 'state':
+      case 'er':
+      case 'requirement':
+      case 'c4':
+      case 'block':
+      case 'architecture':
+        return renderGraph(parsed, builder);
+    }
+  } catch (error) {
+    if (error instanceof DiagramResourceLimitError) return builder.finish(parsed, 120);
+    throw error;
   }
 }

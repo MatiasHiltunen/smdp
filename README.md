@@ -1,6 +1,6 @@
 # Small Markdown Parser
 
-Experimental 'batteries included' client-side markdown parser & renderer written in pure TypeScript. 
+Experimental "batteries included" client-side Markdown parser and renderer written in TypeScript, with no runtime dependencies in the published build.
 
 This same readme as a demo: [md2.at](https://md2.at/https://raw.githubusercontent.com/MatiasHiltunen/smdp/refs/heads/main/README.md?l_m_fontFamily=%22Helvetica+Neue%22%2C+Helvetica%2C+Arial%2C+sans-serif&l_m_fontSize=12px&l_m_fontWeight=400&l_m_lineHeight=1.5&l_m_monoFontFamily=%22SF+Mono%22%2C+%22Monaco%22%2C+%22Inconsolata%22%2C+monospace&l_t_bgBase=%238f0000&l_t_bgGlass=%23330000&l_t_bgGlassStrong=%233d0000&l_t_bgPanel=%23260303&l_t_borderGlass=%23850000&l_t_borderStrong=%23ff0000&l_t_textPrimary=%23ff4747&l_t_textSecondary=%23f5bcbc&l_t_accent=%23ff8080&l_t_accentStrong=%23c20000&l_t_shadowSoft=0+18px+48px+rgba%2815%2C+23%2C+42%2C+0.15%29&l_t_shadowButton=0+16px+30px+rgba%2837%2C+99%2C+235%2C+0.25%29&l_t_radiusLg=3px&l_t_radiusMd=3px&l_t_radiusSm=3px&l_t_codeKw=%23ff2e2e&l_t_codeId=%23ff9e9e&l_t_codeNum=%23ffd1d1&l_t_codeStr=%23ff932e&l_t_codeTpl=%23ff932e&l_t_codeCom=%23adadad&l_t_codeOp=%23ffffff&l_t_codePunc=%23ffffff&l_t_codeRx=%23ff7f4d&l_t_blockquoteBorder=%238a0000&l_t_blockquoteBg=%234d0000&l_t_blockquoteText=rgba%2830%2C+41%2C+59%2C+0.85%29&l_t_blockquoteAccent=rgba%2837%2C+99%2C+235%2C+0.55%29&l_t_infoBorder=rgba%2859%2C+130%2C+246%2C+0.5%29&l_t_infoBg=rgba%2859%2C+130%2C+246%2C+0.12%29&l_t_warningBorder=rgba%28234%2C+179%2C+8%2C+0.55%29&l_t_warningBg=rgba%28234%2C+179%2C+8%2C+0.12%29&l_t_errorBorder=rgba%28220%2C+38%2C+38%2C+0.55%29&l_t_errorBg=rgba%28220%2C+38%2C+38%2C+0.12%29&l_t_successBorder=rgba%2834%2C+197%2C+94%2C+0.55%29&l_t_successBg=rgba%2834%2C+197%2C+94%2C+0.12%29&l_c_bg-glow-a=rgba%2837%2C+99%2C+235%2C+0.18%29&l_c_bg-glow-b=rgba%2814%2C+165%2C+233%2C+0.14%29&d_m_fontFamily=%22Helvetica+Neue%22%2C+Helvetica%2C+Arial%2C+sans-serif&d_m_fontSize=14px&d_m_fontWeight=300&d_m_lineHeight=1.5&d_m_monoFontFamily=%22SF+Mono%22%2C+%22Monaco%22%2C+%22Inconsolata%22%2C+monospace&d_t_bgBase=%23000000&d_t_bgGlass=%23000000&d_t_bgGlassStrong=%23000000&d_t_bgPanel=%230f0101&d_t_borderGlass=%23000000&d_t_borderStrong=%23000000&d_t_textPrimary=%23ffffff&d_t_textSecondary=rgba%28226%2C+232%2C+240%2C+0.75%29&d_t_accent=%23a80000&d_t_accentStrong=%238a0000&d_t_shadowSoft=0+24px+80px+rgba%2815%2C+23%2C+42%2C+0.55%29&d_t_shadowButton=0+18px+40px+rgba%2814%2C+165%2C+233%2C+0.25%29&d_t_radiusLg=0px&d_t_radiusMd=0px&d_t_radiusSm=0px&d_t_codeKw=%23750808&d_t_codeId=%23e8a9a9&d_t_codeNum=%23facc15&d_t_codeStr=%23d18108&d_t_codeTpl=%23d18108&d_t_codeCom=rgba%28148%2C+163%2C+184%2C+0.65%29&d_t_codeOp=%23c96f88&d_t_codePunc=rgba%28226%2C+232%2C+240%2C+0.7%29&d_t_codeRx=%23f97316&d_t_blockquoteBorder=rgba%2894%2C+234%2C+212%2C+0.3%29&d_t_blockquoteBg=rgba%2845%2C+212%2C+191%2C+0.06%29&d_t_blockquoteText=rgba%28226%2C+232%2C+240%2C+0.85%29&d_t_blockquoteAccent=rgba%2894%2C+234%2C+212%2C+0.4%29&d_t_infoBorder=rgba%2859%2C+130%2C+246%2C+0.45%29&d_t_infoBg=rgba%2859%2C+130%2C+246%2C+0.16%29&d_t_warningBorder=rgba%28245%2C+158%2C+11%2C+0.45%29&d_t_warningBg=rgba%28245%2C+158%2C+11%2C+0.16%29&d_t_errorBorder=rgba%28239%2C+68%2C+68%2C+0.5%29&d_t_errorBg=rgba%28239%2C+68%2C+68%2C+0.16%29&d_t_successBorder=rgba%2816%2C+185%2C+129%2C+0.45%29&d_t_successBg=rgba%2816%2C+185%2C+129%2C+0.16%29&d_c_bg-glow-a=rgba%2856%2C+189%2C+248%2C+0.12%29&d_c_bg-glow-b=rgba%2894%2C+234%2C+212%2C+0.12%29)
 
@@ -19,9 +19,9 @@ This example service is still in very early stages but it is going to stay
 
 Aimed for making markdown visualizations more accessible while maintaining efficiency and privacy.
 
-- Zero external dependencies in build 
+- Zero external runtime dependencies in the library build
 
-The implementation keeps external dependencies out of the hot path and focuses on predictable, byte-level processing. Both HTML and Canvas renderers are included so the same parse result can be examined in different output backends. 
+The implementation keeps external dependencies out of the runtime path and focuses on predictable, byte-level processing. HTML, Canvas, and true text/vector PDF renderers consume the same block and inline event stream.
 
 The project is still in an early phase, the public API and packaging will evolve before the planned publication later this year. 
 
@@ -31,7 +31,7 @@ The intent of this repository is not to compete with broad Markdown frameworks b
 
 1. Single-pass parsing implemented with byte spans rather than string slicing.
 2. No regular expressions in the core parser; all matching is done with explicit scans.
-3. Two renderers: an HTML renderer that emits escaped markup and a Canvas renderer for visual inspection.
+3. Three renderers: escaped HTML, Canvas, and searchable text/vector PDF.
 4. Arena-style byte buffer to reduce allocations while building output.
 5. Test coverage that includes golden tests, property-based fuzzing, and targeted benchmarks.
 6. GitHub Flavored Markdown coverage for tables, task items, and strikethrough.
@@ -61,6 +61,7 @@ The intent of this repository is not to compete with broad Markdown frameworks b
 - **Tables**: optional outer pipes and alignment delimiters (`:--` left, `:--:` center, `--:` right)
 - **Info Blocks**: `::: info`, `::: warning`, `::: error`, `::: success`
 - **Native Mermaid-compatible diagrams (experimental)**: fenced `mermaid` blocks render as accessible SVG, Canvas commands, and searchable vector PDF output
+- **TeX-style math (experimental)**: `$...$`, `\(...\)`, `$$...$$`, `\[...\]`, and fenced `math` blocks render through one dependency-free math scene
 
 ### Native diagrams (experimental)
 
@@ -76,15 +77,39 @@ flowchart LR
 ````
 
 HTML receives accessible inline SVG, Canvas executes the same typed scene, and
-PDF uses native vector and text operators rather than a screenshot. Invalid or
-unsafe diagram input shows a source-located error and retains the original code
-fence. Set `diagram: false` in `ParserOptions` to keep Mermaid fences as normal
-highlighted code.
+PDF uses native vector and text operators rather than a screenshot. Rejected
+unsafe or resource-limited input shows a source-located error and retains the
+original code fence; unsupported constructs may instead produce an annotated
+baseline visual while compatibility remains experimental. Set `diagram: false`
+in `ParserOptions` to keep Mermaid fences as normal highlighted code.
 
 The compatibility target is Mermaid 11.17.2. All family declarations have a
 bounded native rendering path, but exact construct-level conformance is still
 in progress; see the [compatibility ledger](docs/mermaid-compatibility-11.17.2.md)
 and [implementation plan](docs/mermaid-wasm-plan.md) for the precise status.
+
+### TeX-style math (experimental)
+
+Inline and display math are parsed locally without KaTeX, MathJax, browser
+MathML, webfonts, CDN assets, or runtime package dependencies:
+
+```markdown
+Euler's identity is $e^{i\pi}+1=0$.
+
+$$
+\frac{-b \pm \sqrt{b^2-4ac}}{2a}
+$$
+```
+
+HTML receives escaped inline SVG, Canvas replays the same typed scene, and PDF
+emits native text and vector paths. Unsupported or malformed input is inert and
+source-backed; resource-limit failures do not emit a partial scene. Set
+`math: false` in `ParserOptions` to preserve the delimiters as Markdown text or
+the fenced source as highlighted code.
+
+This is a deliberately bounded TeX-style subset, not a TeX or LaTeX engine.
+See the [math compatibility ledger](docs/math-compatibility.md) for supported
+commands, approximations, limits, security behavior, and renderer differences.
 
 ## Syntax Highlighting
 
@@ -139,6 +164,7 @@ Should work with both, browser and SSR.
 
 ```typescript
 import { MDParser, u8 } from 'smdp';
+import 'smdp/style.css';
 
 const parser = new MDParser({
   // Security: disable raw HTML blocks by default
@@ -272,7 +298,9 @@ The parser is split into logical modules:
 - **`canvas-renderer.ts`**: Canvas output renderer
 - **`pdf-renderer.ts`**: Native text/vector PDF renderer with document-style options
 - **`diagram/`**: Mermaid-compatible parsing, renderer-neutral scene generation, and SVG/Canvas adapters
+- **`math/`**: Bounded TeX-style parser, renderer-neutral scene generation, and SVG/Canvas adapters
 - **`wasm/smdp-diagram-core.wat`**: Separate no-import SIMD diagram source scanner and versioned ABI
+- **`library.css`**: Document-only stylesheet published as `smdp/style.css`
 - **`index.ts`**: Main MDParser class and public API
 
 ### Parser Pipeline
@@ -280,7 +308,7 @@ The parser is split into logical modules:
 The core pipeline is built around byte ranges rather than strings. The process is:
 
 1. **Line segmentation**: `lineSpans` walks the Uint8Array, recording start/end offsets for each line. No copies are made, and the raw array is never converted to strings at this stage.
-2. **Block parsing**: `blocks` iterates through the line spans once, emitting events such as `heading`, `listOpen`, `listItem`, `codeOpen`, etc. Indentation, fences, and info blocks are resolved here. Since block parsing is single-pass, nested structures (lists-in-lists, blockquotes) are tracked via a small stack structure.
+2. **Block parsing**: `blocks` iterates through the line spans once, emitting events such as `heading`, `listOpen`, `listItem`, `codeOpen`, etc. Indentation, fences, and info blocks are resolved here. Nested structures (lists-in-lists, blockquotes) are tracked via a small stack structure. Experimental delimiter-only math performs a bounded closing-delimiter lookahead so malformed math cannot consume the rest of the document.
 3. **Inline parsing**: For ranges that require inline formatting (links, emphasis, code spans), `inlineTokens` performs another byte-level pass within the line boundaries. It produces typed tokens (`text`, `link`, `img`, `code`, `autolink`, `strike`, ...). Multiple passes are avoided by piggybacking on the already segmented line spans.
 4. **Rendering**: HTML, Canvas, and PDF consume the block/inline event stream without building an intermediate document tree. The HTML renderer writes directly into an arena-like buffer (see `arena.ts`), while Canvas and PDF emit drawing operations from the same source ranges.
 
@@ -301,6 +329,10 @@ export class MDParser {
 
   renderToCanvas(u8arr: Uint8Array, canvas: HTMLCanvasElement) {
     renderToCanvasFromBlocks(u8arr, canvas, this.options);
+  }
+
+  async renderToPDF(u8arr: Uint8Array) {
+    return renderPDFFromBlocksAsync(u8arr, this.options);
   }
 }
 
@@ -368,6 +400,7 @@ for (const ev of blocks(u8)) {
 - **Canvas accessibility**: The Canvas renderer focuses on presentation. To serve assistive technologies, a hybrid mode that emits both Canvas and hidden HTML (or ARIA descriptions) would close the accessibility gap.
 - **More grammars**: The highlighting pipeline accepts additional grammars, but coverage remains limited to the precompiled set. Expanding that library or providing an easier authoring path is on the roadmap.
 - **Native diagram conformance**: The [Mermaid-compatible WASM plan](docs/mermaid-wasm-plan.md) and [11.17.2 ledger](docs/mermaid-compatibility-11.17.2.md) track the remaining grammar, layout, accessibility, and ABI work.
+- **Native math conformance**: The [experimental math ledger](docs/math-compatibility.md) records the intentionally supported TeX-style subset and renderer approximations.
 
 ## API Reference
 
@@ -382,6 +415,17 @@ Parses Markdown (as Uint8Array) and returns a Promise that resolves to an HTML s
 #### `renderToCanvas(u8arr: Uint8Array, canvas: HTMLCanvasElement, overrides?: ParserOptions): void`
 
 Renders Markdown (as Uint8Array) to an HTML5 Canvas.
+
+#### `renderToPDF(u8arr: Uint8Array, overrides?: PdfRenderOptions): Promise<Uint8Array>`
+
+Renders Markdown to a true PDF byte stream using native text and vector
+operators rather than a screenshot.
+
+`ParserOptions` includes `diagram`, `math`, and `canvasWorker`. Set `diagram`
+or `math` to `false` to retain the corresponding source syntax. Set
+`canvasWorker: false` for deterministic main-thread rendering, direct
+cross-origin CDN imports, or deployments whose Content Security Policy does
+not permit module workers.
 
 ### `u8(str: string): Uint8Array`
 
@@ -404,6 +448,8 @@ You can also use the individual parsers and renderers:
 - `blocks(u8: Uint8Array)`: Generator yielding block events
 - `renderHTMLFromBlocks(u8: Uint8Array, options?: ParserOptions)`: Render blocks to HTML
 - `renderToCanvasFromBlocks(u8: Uint8Array, canvas: HTMLCanvasElement, options?: ParserOptions)`: Render blocks to canvas
+- `renderDiagramToSvg(source: Uint8Array, options?)`: Render the documented Mermaid-compatible subset through the native diagram scene
+- `renderMathToSvg(source: Uint8Array, options?)`: Render the documented TeX-style subset through the native math scene
 
 ## Development
 
@@ -443,10 +489,19 @@ npm install
 npm run dev
 npm run build
 
+# Build and verify the publishable, first-party-only ESM package.
+npm run build:lib
+npm run verify:package
+
 # Regenerate src/wasm/smdp-core.wasm and its embedded payload after editing WAT.
 # This development-only command requires wat2wasm from WABT.
 npm run build:wasm
 ```
+
+The package is currently configured as the `0.1.0-alpha.1` prerelease on npm's
+`next` tag. Exact-version CDN URLs, tarball boundaries, worker behavior, and
+the remaining publication gates are documented in
+[CDN and npm publishing](docs/cdn-publishing.md).
 
 ## License
 

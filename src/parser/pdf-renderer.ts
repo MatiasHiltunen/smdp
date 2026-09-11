@@ -15,6 +15,8 @@ import type {
   DiagramPaint,
   DiagramScene,
 } from '../diagram/types';
+import { buildMathScene } from '../math/index';
+import type { MathFontFamily, MathScene } from '../math/types';
 
 export type PdfPageSize =
   | 'letter'
@@ -98,7 +100,8 @@ type PdfFont =
   | 'bold'
   | 'italic'
   | 'boldItalic'
-  | 'mono';
+  | 'mono'
+  | 'symbol';
 
 type PdfTextStyle = {
   font: PdfFont;
@@ -118,6 +121,13 @@ type PdfTextRun = {
   style: PdfTextStyle;
   width: number;
 };
+
+type PdfMathRun = {
+  scene: MathScene;
+  width: number;
+};
+
+type PdfInlineRun = PdfTextRun | PdfMathRun;
 
 type PdfImageToken = Extract<InlineToken, { kind: 'img' }>;
 
@@ -335,12 +345,29 @@ const CODE_COLORS: Record<PdfCodeColorKey, PdfColor> = {
   rx: [0.761, 0.255, 0.047] as const,
 };
 
+const DARK_CODE_COLORS: Record<PdfCodeColorKey, PdfColor> = {
+  kw: [0.38, 0.62, 1] as const,
+  id: [0.88, 0.91, 0.97] as const,
+  num: [0.98, 0.75, 0.28] as const,
+  str: [0.42, 0.82, 0.55] as const,
+  tpl: [0.32, 0.82, 0.76] as const,
+  com: [0.58, 0.65, 0.76] as const,
+  op: [0.78, 0.58, 1] as const,
+  punc: [0.72, 0.77, 0.86] as const,
+  rx: [1, 0.55, 0.35] as const,
+};
+
+function isDarkPdfColor(color: PdfColor): boolean {
+  return color[0] * 0.2126 + color[1] * 0.7152 + color[2] * 0.0722 < 0.45;
+}
+
 const FONT_IDS: Record<PdfFont, string> = {
   regular: 'F1',
   bold: 'F2',
   italic: 'F3',
   boldItalic: 'F4',
   mono: 'F5',
+  symbol: 'F6',
 };
 
 const FONT_OBJECTS: Array<{ id: PdfFont; baseFont: string }> = [
@@ -349,6 +376,7 @@ const FONT_OBJECTS: Array<{ id: PdfFont; baseFont: string }> = [
   { id: 'italic', baseFont: 'Helvetica-Oblique' },
   { id: 'boldItalic', baseFont: 'Helvetica-BoldOblique' },
   { id: 'mono', baseFont: 'Courier' },
+  { id: 'symbol', baseFont: 'Symbol' },
 ];
 
 const HEX = Array.from({ length: 256 }, (_, index) =>
@@ -574,10 +602,46 @@ type PdfEncodedTextSegment = {
 
 function asciiWidth(byte: number, font: PdfFont): number {
   if (font === 'mono') return 0.6;
+  if (font === 'symbol') {
+    if (byte === 0x20) return 0.25;
+    if (byte === 0xe5 || byte === 0xf2 || byte === 0xf3) return 0.82;
+    return 0.58;
+  }
   const widths = font === 'bold' || font === 'boldItalic'
     ? HELVETICA_BOLD_WIDTHS
     : HELVETICA_WIDTHS;
   return widths[byte] ?? (byte === 0x20 ? 0.278 : 0.556);
+}
+
+const PDF_SYMBOL_BYTES: Readonly<Record<number, number>> = Object.freeze({
+  // Greek letters in the built-in Adobe Symbol encoding.
+  0x03b1: 0x61, 0x03b2: 0x62, 0x03b3: 0x67, 0x03b4: 0x64,
+  0x03f5: 0x65, 0x03b5: 0x65, 0x03b6: 0x7a, 0x03b7: 0x68,
+  0x03b8: 0x71, 0x03d1: 0x4a, 0x03b9: 0x69, 0x03ba: 0x6b,
+  0x03bb: 0x6c, 0x03bc: 0x6d, 0x03bd: 0x6e, 0x03be: 0x78,
+  0x03bf: 0x6f, 0x03c0: 0x70, 0x03d6: 0x76, 0x03c1: 0x72,
+  0x03f1: 0x72, 0x03c3: 0x73, 0x03c2: 0x56, 0x03c4: 0x74,
+  0x03c5: 0x75, 0x03d5: 0x66, 0x03c6: 0x6a, 0x03c7: 0x63,
+  0x03c8: 0x79, 0x03c9: 0x77,
+  0x0393: 0x47, 0x0394: 0x44, 0x0398: 0x51, 0x039b: 0x4c,
+  0x039e: 0x58, 0x03a0: 0x50, 0x03a3: 0x53, 0x03a5: 0x55,
+  0x03a6: 0x46, 0x03a8: 0x59, 0x03a9: 0x57,
+  // Common TeX operators and relations.
+  0x00b1: 0xb1, 0x2212: 0x2d, 0x2213: 0xb1, 0x00d7: 0xb4, 0x00f7: 0xb8,
+  0x22c5: 0xd7, 0x2264: 0xa3, 0x2265: 0xb3, 0x2260: 0xb9,
+  0x2248: 0xbb, 0x223c: 0x7e, 0x221e: 0xa5, 0x2202: 0xb6,
+  0x2207: 0xd1, 0x2211: 0xe5, 0x220f: 0xd5, 0x222b: 0xf2,
+  0x222e: 0xf3, 0x221a: 0xd6, 0x2190: 0xac, 0x2191: 0xad,
+  0x2192: 0xae, 0x2193: 0xaf, 0x2194: 0xab, 0x21d0: 0xdc,
+  0x21d2: 0xde, 0x21d4: 0xdb, 0x2200: 0x22, 0x2203: 0x24,
+  0x2208: 0xce, 0x2209: 0xcf, 0x220b: 0x27, 0x2282: 0xcc,
+  0x2283: 0xc9, 0x2286: 0xcd, 0x2287: 0xca, 0x222a: 0xc8,
+  0x2229: 0xc7, 0x2227: 0xd9, 0x2228: 0xda, 0x00ac: 0xd8,
+  0x2261: 0xba, 0x221d: 0xb5, 0x2022: 0xb7, 0x2219: 0xb7,
+});
+
+function pdfSymbolByteForCodePoint(codePoint: number): number | null {
+  return PDF_SYMBOL_BYTES[codePoint] ?? null;
 }
 
 function appendUtf16BeHex(hex: string, codePoint: number): string {
@@ -608,6 +672,28 @@ function appendFourDigitHex(hex: string, value: number): string {
 }
 
 function encodePdfTextSegments(bytes: Uint8Array, s: number, e: number, style: PdfTextStyle): PdfEncodedTextSegment[] {
+  if (style.font === 'symbol') {
+    let hex = '';
+    let actualHex = 'FEFF';
+    let width = 0;
+    let i = s;
+    while (i < e) {
+      const decoded = readUtf8CodePoint(bytes, i, e);
+      const mapped = pdfSymbolByteForCodePoint(decoded.codePoint);
+      if (mapped !== null) {
+        hex += HEX[mapped];
+        width += asciiWidth(mapped, 'symbol') * style.size;
+      } else if (!isPdfTextIgnorable(decoded.codePoint)) {
+        hex += HEX[0x3f];
+        width += asciiWidth(0x3f, 'symbol') * style.size;
+      }
+      actualHex = appendUtf16BeHex(actualHex, decoded.codePoint);
+      i = decoded.next;
+    }
+    return hex.length === 0
+      ? []
+      : [{ kind: 'base', hex, width, actualHex }];
+  }
   const segments: PdfEncodedTextSegment[] = [];
   let kind: 'base' | 'embedded' | null = null;
   let font: PdfEmbeddedTextFont | undefined;
@@ -1388,6 +1474,33 @@ function parseSvgColor(value: string | undefined): PdfColor | null {
   return null;
 }
 
+function cssColorFromPdf(color: PdfColor): string {
+  const byte = (value: number): string => Math.round(Math.max(0, Math.min(1, value)) * 255)
+    .toString(16)
+    .padStart(2, '0');
+  return `#${byte(color[0])}${byte(color[1])}${byte(color[2])}`;
+}
+
+function pdfFontForMath(font: MathFontFamily, text: string): PdfFont {
+  let hasVisible = false;
+  let allSymbol = true;
+  for (const char of text) {
+    const codePoint = char.codePointAt(0) ?? 0;
+    if (isPdfTextIgnorable(codePoint)) continue;
+    hasVisible = true;
+    if (pdfSymbolByteForCodePoint(codePoint) === null) {
+      allSymbol = false;
+      break;
+    }
+  }
+  if (hasVisible && allSymbol) return 'symbol';
+  if (font === 'mono') return 'mono';
+  if (font === 'bold') return 'bold';
+  if (font === 'boldItalic') return 'boldItalic';
+  if (font === 'italic') return 'italic';
+  return 'regular';
+}
+
 function writeSvgPaint(
   out: PdfByteWriter,
   attrs: Map<string, string>,
@@ -1710,7 +1823,7 @@ class PdfByteWriter {
 }
 
 class PdfLineComposer {
-  private readonly line: PdfTextRun[] = [];
+  private readonly line: PdfInlineRun[] = [];
   private lineWidth = 0;
   private pendingSpace = false;
   private readonly renderer: PdfBlockRenderer;
@@ -1754,6 +1867,18 @@ class PdfLineComposer {
     }
   }
 
+  addMath(scene: MathScene, style: PdfTextStyle): void {
+    if (this.pendingSpace && this.lineWidth > 0) {
+      this.pendingSpace = false;
+      this.addTextSpan(SPACE, 0, SPACE.length, style, true);
+    }
+    if (this.lineWidth > 0 && this.lineWidth + scene.width > this.currentMaxWidth()) {
+      this.flush();
+    }
+    this.line.push({ scene, width: scene.width });
+    this.lineWidth += scene.width;
+  }
+
   addTextSpan(
     bytes: Uint8Array,
     s: number,
@@ -1787,7 +1912,7 @@ class PdfLineComposer {
   flush(): void {
     if (this.line.length === 0) return;
     const lineX = this.lineIndex === 0 ? this.x : this.x + this.continuationIndent;
-    this.renderer.drawTextLine(this.line, lineX, this.lineHeight);
+    this.renderer.drawInlineLine(this.line, lineX, this.lineHeight);
     this.line.length = 0;
     this.lineWidth = 0;
     this.pendingSpace = false;
@@ -1999,7 +2124,10 @@ function collectInlineRuns(
   baseUrl: string | undefined,
   depth = 0,
 ): void {
-  const inlineParseOptions = options.allowRawHtml ? { allowRawHtml: true } : undefined;
+  const inlineParseOptions = {
+    ...(options.allowRawHtml ? { allowRawHtml: true } : {}),
+    math: options.math !== false,
+  };
   const styleStack: PdfTextStyle[] = [];
   let currentStyle = cloneStyle(baseStyle);
   let pendingTextStart = -1;
@@ -2049,6 +2177,15 @@ function collectInlineRuns(
           background: documentColor(options, 'inlineCodeBackground'),
           backgroundPaddingX: Math.max(1.5, currentStyle.size * 0.22),
         }));
+        break;
+
+      case 'math':
+        flushText();
+        // Table layout remains text-run based. Preserve formula source here;
+        // paragraph and display math use native scene commands below.
+        pushGeneratedTextRun(runs, '$', currentStyle);
+        pushTextRun(runs, markdown, tok.s, tok.e, mergeStyle(currentStyle, { font: 'italic' }));
+        pushGeneratedTextRun(runs, '$', currentStyle);
         break;
 
       case 'img':
@@ -2178,7 +2315,10 @@ class PdfBlockRenderer {
   }
 
   render(markdown: Uint8Array): Uint8Array {
-    const blockParseOptions = this.options.allowRawHtml ? { allowRawHtml: true } : undefined;
+    const blockParseOptions = {
+      ...(this.options.allowRawHtml ? { allowRawHtml: true } : {}),
+      math: this.options.math !== false,
+    };
     const imageRenderer: PdfInlineImageRenderer = (token, line, style) =>
       this.renderInlineImageSync(markdown, token, line, style);
 
@@ -2318,7 +2458,10 @@ class PdfBlockRenderer {
   }
 
   async renderAsync(markdown: Uint8Array): Promise<Uint8Array> {
-    const blockParseOptions = this.options.allowRawHtml ? { allowRawHtml: true } : undefined;
+    const blockParseOptions = {
+      ...(this.options.allowRawHtml ? { allowRawHtml: true } : {}),
+      math: this.options.math !== false,
+    };
     const imageRenderer: PdfInlineImageRendererAsync = async (token, line, style) =>
       await this.renderInlineImageAsync(markdown, token, line, style);
 
@@ -2473,12 +2616,32 @@ class PdfBlockRenderer {
   }
 
   drawTextLine(runs: readonly PdfTextRun[], x: number, lineHeight: number): void {
-    const maxSize = runs.reduce((size, run) => Math.max(size, run.style.size), this.baseFontSize);
-    this.ensureSpace(lineHeight);
-    this.decorateVerticalSlice(this.cursorY, this.cursorY - lineHeight);
-    const baseline = this.cursorY - maxSize;
-    this.drawTextRunsAt(runs, x, baseline);
-    this.cursorY -= lineHeight;
+    this.drawInlineLine(runs, x, lineHeight);
+  }
+
+  drawInlineLine(runs: readonly PdfInlineRun[], x: number, lineHeight: number): void {
+    const ascent = runs.reduce(
+      (value, run) => Math.max(value, 'scene' in run ? run.scene.ascent : run.style.size),
+      this.baseFontSize,
+    );
+    const descent = runs.reduce(
+      (value, run) => Math.max(value, 'scene' in run ? run.scene.descent : run.style.size * 0.22),
+      0,
+    );
+    const resolvedHeight = Math.max(lineHeight, ascent + descent + this.baseFontSize * 0.08);
+    this.ensureSpace(resolvedHeight);
+    this.decorateVerticalSlice(this.cursorY, this.cursorY - resolvedHeight);
+    const baseline = this.cursorY - ascent;
+    let cursorX = x;
+    for (const run of runs) {
+      if ('scene' in run) {
+        this.renderMathSceneAt(run.scene, cursorX, baseline, 1);
+      } else {
+        this.drawTextRunsAt([run], cursorX, baseline);
+      }
+      cursorX += run.width;
+    }
+    this.cursorY -= resolvedHeight;
   }
 
   private drawTextRunsAt(runs: readonly PdfTextRun[], x: number, baseline: number): void {
@@ -2966,6 +3129,69 @@ class PdfBlockRenderer {
     out.writeAscii('Q\n');
   }
 
+  private mathMeasureText(text: string, size: number, font: MathFontFamily): number {
+    const bytes = TE.encode(text);
+    const pdfFont = pdfFontForMath(font, text);
+    const style = this.style({ font: pdfFont, size, color: this.colors.text });
+    return measureTextSpan(bytes, 0, bytes.length, style);
+  }
+
+  private renderMathSceneAt(scene: MathScene, originX: number, baseline: number, scale: number): void {
+    const point = (x: number, y: number): { x: number; y: number } => ({
+      x: originX + x * scale,
+      y: baseline + (scene.baseline - y) * scale,
+    });
+
+    for (const command of scene.commands) {
+      const color = parseSvgColor(command.color) ?? this.colors.text;
+      if (command.type === 'text') {
+        const font = pdfFontForMath(command.font, command.text);
+        const style = this.style({
+          font,
+          size: Math.max(4.5, command.size * scale),
+          color,
+        });
+        const bytes = TE.encode(command.text);
+        const run: PdfTextRun = {
+          bytes,
+          s: 0,
+          e: bytes.length,
+          style,
+          width: measureTextSpan(bytes, 0, bytes.length, style),
+        };
+        const target = point(command.x, command.y);
+        this.drawTextRunsAt([run], target.x, target.y);
+        continue;
+      }
+
+      if (command.type === 'line') {
+        const from = point(command.x1, command.y1);
+        const to = point(command.x2, command.y2);
+        this.drawLine(from.x, from.y, to.x, to.y, color, Math.max(0.35, command.width * scale));
+        continue;
+      }
+
+      const points = command.points.map((item) => point(item.x, item.y));
+      this.drawDiagramPath(points, false, null, color, Math.max(0.35, command.width * scale), undefined);
+    }
+  }
+
+  private renderMathScene(scene: MathScene): void {
+    const availableWidth = Math.max(80, this.contentWidth - this.indent);
+    const usableHeight = this.pageHeight - this.margin * 2;
+    const scale = Math.min(1, availableWidth / Math.max(1, scene.width), usableHeight / Math.max(1, scene.height));
+    const drawWidth = scene.width * scale;
+    const drawHeight = scene.height * scale;
+    const trailingGap = this.baseFontSize * 0.7;
+    this.ensureSpace(drawHeight + trailingGap);
+    const originX = this.contentLeft + this.indent + Math.max(0, (availableWidth - drawWidth) / 2);
+    const originY = this.cursorY;
+    const baseline = originY - scene.baseline * scale;
+    this.decorateVerticalSlice(originY, originY - drawHeight - trailingGap);
+    this.renderMathSceneAt(scene, originX, baseline, scale);
+    this.cursorY -= drawHeight + trailingGap;
+  }
+
   private renderDiagramScene(scene: DiagramScene): void {
     const availableWidth = Math.max(80, this.contentWidth - this.indent);
     const usableHeight = this.pageHeight - this.margin * 2;
@@ -3090,6 +3316,12 @@ class PdfBlockRenderer {
 
   private openBlockquote(): void {
     this.closeParagraph();
+    // Keep the opening decoration with at least one readable text line. If
+    // the line composer moves to a new page after the frame is active, even a
+    // few points of pre-line spacing would otherwise leave an orphaned bar.
+    this.ensureSpace(
+      this.baseFontSize * (this.lineHeightMultiplier * 2 + 1.8),
+    );
     this.addVerticalSpace(this.baseFontSize * 0.8);
     this.blockquoteStack.push({
       x: this.contentLeft + this.indent,
@@ -3143,10 +3375,13 @@ class PdfBlockRenderer {
   }
 
   private codeColor(kind: HighlightTokenKind): PdfColor {
-    if (kind === 'text') return this.options.codeColors?.id ?? this.colors.text;
-    if (kind === 'id') return this.options.codeColors?.id ?? this.colors.text;
-    if (kind === 'com') return this.options.codeColors?.com ?? this.colors.textSecondary;
-    return this.options.codeColors?.[kind] ?? CODE_COLORS[kind];
+    const optionKey = kind === 'text' ? 'id' : kind;
+    const override = this.options.codeColors?.[optionKey];
+    if (override) return override;
+    const palette = isDarkPdfColor(this.colors.codeBackground)
+      ? DARK_CODE_COLORS
+      : CODE_COLORS;
+    return palette[optionKey];
   }
 
   private renderListItem(
@@ -3292,6 +3527,24 @@ class PdfBlockRenderer {
 
   private closeCodeBlock(markdown: Uint8Array): void {
     const block = bufferCodeBlock(markdown, this.codeBuffer ?? []);
+    if (this.codeLang?.trim().toLowerCase() === 'math' && this.options.math !== false) {
+      const configured = this.options.math ?? {};
+      const result = buildMathScene(block.bytes, {
+        ...configured,
+        display: true,
+        fontSize: configured.fontSize ?? this.baseFontSize * 1.16,
+        color: configured.color ?? cssColorFromPdf(this.colors.text),
+        measureText: (text, size, font) => this.mathMeasureText(text, size, font),
+      });
+      if (result.scene) {
+        this.renderMathScene(result.scene);
+        this.inCode = false;
+        this.codeLang = undefined;
+        this.codeBuffer = null;
+        this.addVerticalSpace(this.baseFontSize * 0.35);
+        return;
+      }
+    }
     if (this.codeLang?.trim().toLowerCase() === 'mermaid' && this.options.diagram !== false) {
       const blockWidth = Math.max(80, this.contentWidth - this.indent);
       const diagramOptions = this.options.diagram ?? {};
@@ -3331,7 +3584,7 @@ class PdfBlockRenderer {
     const codeStyle = this.style({
       font: 'mono',
       size: Math.max(8, this.baseFontSize * 0.88),
-      color: this.options.codeColors?.id ?? this.colors.text,
+      color: this.codeColor('text'),
     });
     const blockX = this.contentLeft + this.indent;
     const blockWidth = Math.max(80, this.contentWidth - this.indent);
@@ -3657,6 +3910,36 @@ class PdfBlockRenderer {
   }
 }
 
+function addInlineMathToPdfLine(
+  markdown: Uint8Array,
+  token: Extract<InlineToken, { kind: 'math' }>,
+  line: PdfLineComposer,
+  style: PdfTextStyle,
+  options: PdfRenderOptions,
+): boolean {
+  if (options.math === false) return false;
+  const configured = options.math ?? {};
+  const result = buildMathScene(markdown.subarray(token.s, token.e), {
+    ...configured,
+    display: false,
+    fontSize: configured.fontSize ?? style.size,
+    color: configured.color ?? cssColorFromPdf(style.color),
+    measureText: (text, size, font) => {
+      const bytes = TE.encode(text);
+      const mathStyle = mergeStyle(style, {
+        font: pdfFontForMath(font, text),
+        size,
+        underline: false,
+        strike: false,
+      });
+      return measureTextSpan(bytes, 0, bytes.length, mathStyle);
+    },
+  });
+  if (!result.scene) return false;
+  line.addMath(result.scene, style);
+  return true;
+}
+
 function renderInlineRange(
   markdown: Uint8Array,
   s: number,
@@ -3669,7 +3952,10 @@ function renderInlineRange(
   imageRenderer?: PdfInlineImageRenderer,
   depth = 0,
 ): void {
-  const inlineParseOptions = options.allowRawHtml ? { allowRawHtml: true } : undefined;
+  const inlineParseOptions = {
+    ...(options.allowRawHtml ? { allowRawHtml: true } : {}),
+    math: options.math !== false,
+  };
   const styleStack: PdfTextStyle[] = [];
   let currentStyle = cloneStyle(baseStyle);
   let pendingTextStart = -1;
@@ -3719,6 +4005,15 @@ function renderInlineRange(
           background: documentColor(options, 'inlineCodeBackground'),
           backgroundPaddingX: Math.max(1.5, currentStyle.size * 0.22),
         }), true);
+        break;
+
+      case 'math':
+        flushText();
+        if (!addInlineMathToPdfLine(markdown, tok, line, currentStyle, options)) {
+          line.addGenerated('$', currentStyle);
+          line.addTextSpan(markdown, tok.s, tok.e, currentStyle, true);
+          line.addGenerated('$', currentStyle);
+        }
         break;
 
       case 'img':
@@ -3815,7 +4110,10 @@ async function renderInlineRangeAsync(
   imageRenderer?: PdfInlineImageRendererAsync,
   depth = 0,
 ): Promise<void> {
-  const inlineParseOptions = options.allowRawHtml ? { allowRawHtml: true } : undefined;
+  const inlineParseOptions = {
+    ...(options.allowRawHtml ? { allowRawHtml: true } : {}),
+    math: options.math !== false,
+  };
   const styleStack: PdfTextStyle[] = [];
   let currentStyle = cloneStyle(baseStyle);
   let pendingTextStart = -1;
@@ -3865,6 +4163,15 @@ async function renderInlineRangeAsync(
           background: documentColor(options, 'inlineCodeBackground'),
           backgroundPaddingX: Math.max(1.5, currentStyle.size * 0.22),
         }), true);
+        break;
+
+      case 'math':
+        flushText();
+        if (!addInlineMathToPdfLine(markdown, tok, line, currentStyle, options)) {
+          line.addGenerated('$', currentStyle);
+          line.addTextSpan(markdown, tok.s, tok.e, currentStyle, true);
+          line.addGenerated('$', currentStyle);
+        }
         break;
 
       case 'img':
@@ -4090,7 +4397,7 @@ function buildPdfFile(
   FONT_OBJECTS.forEach((font, index) => {
     writeObject(firstFontObject + index, () => {
       out.writeAscii(
-        `<< /Type /Font /Subtype /Type1 /BaseFont /${font.baseFont} /Encoding /WinAnsiEncoding >>`,
+        `<< /Type /Font /Subtype /Type1 /BaseFont /${font.baseFont} ${font.id === 'symbol' ? '' : '/Encoding /WinAnsiEncoding '}>>`,
       );
     });
   });

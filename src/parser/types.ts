@@ -36,6 +36,7 @@ export interface UrlScan {
 export type InlineToken =
   | { kind: 'text'; s: number; e: number }
   | { kind: 'code'; s: number; e: number }
+  | { kind: 'math'; s: number; e: number; display: false }
   | { kind: 'rawHtml'; s: number; e: number }
   | { kind: 'img'; altS: number; altE: number; srcS: number; srcE: number }
   | { kind: 'link'; hrefS: number; hrefE: number; textS: number; textE: number }

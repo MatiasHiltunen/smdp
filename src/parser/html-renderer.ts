@@ -11,6 +11,7 @@ import { highlightCodeBlock } from '../highlight';
 import { bufferCodeBlock } from './code-block-buffer';
 import type { ParserOptions } from './index';
 import { defaultUrlAllowlist, resolveUrlRelativeToBase } from './utils';
+import { renderMathToSvg } from '../math/index';
 
 function decodeSpan(u8: Uint8Array, s: number, e: number): string {
   return TD.decode(u8.subarray(s, e));
@@ -314,7 +315,10 @@ function renderInline(
   const urlAllowlist = options.urlAllowlist ?? defaultUrlAllowlist;
   const baseUrl = options.baseUrl;
 
-  const inlineParseOptions = options.allowRawHtml ? { allowRawHtml: true } : undefined;
+  const inlineParseOptions = {
+    ...(options.allowRawHtml ? { allowRawHtml: true } : {}),
+    math: options.math !== false,
+  };
   for (const tok of inlineTokens(u8, s, e, inlineParseOptions)) {
     if (rawHtmlState.suppressedTag && tok.kind !== 'rawHtml') {
       continue;
@@ -330,6 +334,21 @@ function renderInline(
         out.writeEscaped(u8, tok.s, tok.e);
         out.writeBytes(TAG.codeClose);
         break;
+
+      case 'math': {
+        const configured = options.math === false ? {} : (options.math ?? {});
+        try {
+          out.writeUtf8(renderMathToSvg(u8.subarray(tok.s, tok.e), {
+            ...configured,
+            display: false,
+          }));
+        } catch {
+          out.writeAscii('<code class="math-expression math-expression--error">$');
+          out.writeEscaped(u8, tok.s, tok.e);
+          out.writeAscii('$</code>');
+        }
+        break;
+      }
         
       case 'img': {
         out.writeBytes(TAG.imgPre);
@@ -455,6 +474,7 @@ export async function renderHTMLFromBlocks(u8: Uint8Array, options: ParserOption
   let inCode = false;
   let codeBuffer: Array<{ s: number; e: number }> | null = null;
   let codeLang: string | undefined;
+  let diagramIndex = 0;
   let tableAlignments: Array<'left' | 'center' | 'right'> = [];
   const footnotes: Array<{ idS: number; idE: number; contentS: number; contentE: number }> = [];
   const rawHtmlState: RawHtmlState = { suppressedTag: null };
@@ -550,13 +570,36 @@ export async function renderHTMLFromBlocks(u8: Uint8Array, options: ParserOption
     }
 
     const { bytes: codeBytes } = bufferCodeBlock(u8, codeBuffer);
+    if (codeLang?.trim().toLowerCase() === 'math' && options.math !== false) {
+      try {
+        const configured = options.math ?? {};
+        out.writeUtf8(renderMathToSvg(codeBytes, {
+          ...configured,
+          display: true,
+        }));
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Math rendering failed';
+        const messageBytes = TE.encode(message);
+        out.writeAscii('<figure class="math-expression math-expression--error"><div role="alert">Math error: ');
+        out.writeEscaped(messageBytes, 0, messageBytes.length);
+        out.writeAscii('</div>');
+        const highlighted = await highlightCodeBlock(codeBytes, codeLang);
+        writeHighlightedCode(highlighted, sourceLines);
+        out.writeAscii('</figure>');
+      }
+      codeBuffer = null;
+      codeLang = undefined;
+      return;
+    }
     if (codeLang?.trim().toLowerCase() === 'mermaid' && options.diagram !== false) {
       try {
         const { renderDiagramToSvg } = await import('../diagram/svg-renderer');
         const diagramOptions = options.diagram ?? {};
+        const callerPrefix = diagramOptions.idPrefix ? `${diagramOptions.idPrefix}-` : '';
         out.writeUtf8(renderDiagramToSvg(codeBytes, {
           ...diagramOptions,
           width: diagramOptions.width ?? 760,
+          idPrefix: `${callerPrefix}block-${diagramIndex++}`,
         }));
       } catch (error) {
         const message = error instanceof Error ? error.message : 'Diagram rendering failed';
@@ -606,7 +649,10 @@ export async function renderHTMLFromBlocks(u8: Uint8Array, options: ParserOption
     top.liOpen = true;
   };
 
-  const blockParseOptions = options.allowRawHtml ? { allowRawHtml: true } : undefined;
+  const blockParseOptions = {
+    ...(options.allowRawHtml ? { allowRawHtml: true } : {}),
+    math: options.math !== false,
+  };
   for (const ev of blocks(u8, blockParseOptions)) {
     switch (ev.type) {
       case 'bqOpen':

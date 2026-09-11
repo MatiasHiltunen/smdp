@@ -34,6 +34,13 @@ function stableHash(source: Uint8Array): string {
   return hash.toString(36);
 }
 
+function boundedIdPrefix(value: string, maxLength: number): string {
+  if (value.length <= maxLength) return value;
+  const suffix = stableHash(new TextEncoder().encode(value));
+  const headLength = Math.max(0, maxLength - suffix.length - 1);
+  return `${value.slice(0, headLength)}-${suffix}`;
+}
+
 function cssVariableName(paint: DiagramPaint): string {
   if (paint.startsWith('palette')) return `--diagram-${paint}`;
   return `--diagram-${paint.replace(/[A-Z]/gu, (letter) => `-${letter.toLowerCase()}`)}`;
@@ -47,6 +54,7 @@ function svgPaint(paint: DiagramPaint | undefined, theme: DiagramTheme): string 
 function paintAttributes(
   command: Exclude<DiagramSceneCommand, { type: 'text' }>,
   theme: DiagramTheme,
+  markerId: string,
 ): string {
   const attrs = [
     `fill="${svgPaint(command.fill, theme)}"`,
@@ -57,7 +65,7 @@ function paintAttributes(
   if (command.dash && command.dash.length > 0) {
     attrs.push(`stroke-dasharray="${command.dash.map(number).join(' ')}"`);
   }
-  if ('markerEnd' in command && command.markerEnd) attrs.push('marker-end="url(#arrow)"');
+  if ('markerEnd' in command && command.markerEnd) attrs.push(`marker-end="url(#${markerId})"`);
   attrs.push('vector-effect="non-scaling-stroke"');
   return attrs.join(' ');
 }
@@ -66,17 +74,17 @@ function clampOpacity(value: number): number {
   return Math.max(0, Math.min(1, value));
 }
 
-function commandToSvg(command: DiagramSceneCommand, theme: DiagramTheme): string {
+function commandToSvg(command: DiagramSceneCommand, theme: DiagramTheme, markerId: string): string {
   switch (command.type) {
     case 'rect':
-      return `<rect x="${number(command.x)}" y="${number(command.y)}" width="${number(command.width)}" height="${number(command.height)}" rx="${number(command.radius ?? 0)}" ${paintAttributes(command, theme)}/>`;
+      return `<rect x="${number(command.x)}" y="${number(command.y)}" width="${number(command.width)}" height="${number(command.height)}" rx="${number(command.radius ?? 0)}" ${paintAttributes(command, theme, markerId)}/>`;
     case 'line':
-      return `<line x1="${number(command.x1)}" y1="${number(command.y1)}" x2="${number(command.x2)}" y2="${number(command.y2)}" ${paintAttributes(command, theme)}/>`;
+      return `<line x1="${number(command.x1)}" y1="${number(command.y1)}" x2="${number(command.x2)}" y2="${number(command.y2)}" ${paintAttributes(command, theme, markerId)}/>`;
     case 'polyline':
     case 'polygon':
-      return `<${command.type} points="${command.points.map((point) => `${number(point.x)},${number(point.y)}`).join(' ')}" ${paintAttributes(command, theme)}/>`;
+      return `<${command.type} points="${command.points.map((point) => `${number(point.x)},${number(point.y)}`).join(' ')}" ${paintAttributes(command, theme, markerId)}/>`;
     case 'ellipse':
-      return `<ellipse cx="${number(command.cx)}" cy="${number(command.cy)}" rx="${number(command.rx)}" ry="${number(command.ry)}" ${paintAttributes(command, theme)}/>`;
+      return `<ellipse cx="${number(command.cx)}" cy="${number(command.cy)}" rx="${number(command.rx)}" ry="${number(command.ry)}" ${paintAttributes(command, theme, markerId)}/>`;
     case 'text': {
       const anchor = command.anchor ?? 'start';
       const style = command.italic ? ' font-style="italic"' : '';
@@ -100,6 +108,9 @@ export function renderDiagram(source: Uint8Array, options: DiagramRenderOptions 
     return { diagnostics: parsed.diagnostics };
   }
   const scene = buildDiagramScene(parsed, options);
+  if (scene.diagnostics.some((diagnostic) => diagnostic.severity === 'error')) {
+    return { diagnostics: scene.diagnostics };
+  }
   return { scene, diagnostics: scene.diagnostics };
 }
 
@@ -109,13 +120,18 @@ export function serializeDiagramScene(
   options: DiagramRenderOptions = {},
 ): string {
   const theme = resolveDiagramTheme(options.theme);
-  const safeId = sourceId.replaceAll(/[^a-zA-Z0-9_-]/gu, '-');
+  const sourceFragment = sourceId.replaceAll(/[^a-zA-Z0-9_-]/gu, '-').replace(/^-+|-+$/gu, '') || 'diagram';
+  const idBody = sourceFragment.startsWith('smdp-diagram-')
+    ? sourceFragment.slice('smdp-diagram-'.length)
+    : sourceFragment;
+  const safeId = `smdp-diagram-${boundedIdPrefix(idBody || 'diagram', 256)}`;
   const titleId = `${safeId}-title`;
   const descriptionId = `${safeId}-description`;
+  const markerId = `${safeId}-arrow`;
   const title = scene.title || `${scene.kind} diagram`;
   const description = scene.description || `Mermaid ${scene.kind} diagram rendered by SMDP`;
-  const commands = scene.commands.map((command) => commandToSvg(command, theme)).join('');
-  return `<svg class="mermaid-diagram__svg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${number(scene.width)} ${number(scene.height)}" width="${number(scene.width)}" height="${number(scene.height)}" role="img" aria-labelledby="${titleId} ${descriptionId}" preserveAspectRatio="xMidYMin meet"><title id="${titleId}">${escapeXml(title)}</title><desc id="${descriptionId}">${escapeXml(description)}</desc><defs><marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto-start-reverse" markerUnits="strokeWidth"><path d="M0 0 L8 4 L0 8 Z" fill="context-stroke"/></marker></defs>${commands}</svg>`;
+  const commands = scene.commands.map((command) => commandToSvg(command, theme, markerId)).join('');
+  return `<svg class="mermaid-diagram__svg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${number(scene.width)} ${number(scene.height)}" width="${number(scene.width)}" height="${number(scene.height)}" role="img" aria-labelledby="${titleId} ${descriptionId}" preserveAspectRatio="xMidYMin meet"><title id="${titleId}">${escapeXml(title)}</title><desc id="${descriptionId}">${escapeXml(description)}</desc><defs><marker id="${markerId}" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto-start-reverse" markerUnits="strokeWidth"><path d="M0 0 L8 4 L0 8 Z" fill="context-stroke"/></marker></defs>${commands}</svg>`;
 }
 
 export function renderDiagramToSvg(source: Uint8Array, options: DiagramRenderOptions = {}): string {
@@ -124,6 +140,11 @@ export function renderDiagramToSvg(source: Uint8Array, options: DiagramRenderOpt
     const message = result.diagnostics[0]?.message ?? 'Diagram rendering failed';
     throw new Error(message);
   }
-  const id = `smdp-diagram-${stableHash(source)}`;
+  const sourceHash = stableHash(source);
+  const rawCallerPrefix = options.idPrefix?.replaceAll(/[^a-zA-Z0-9_-]/gu, '-').replace(/^-+|-+$/gu, '');
+  const callerPrefix = rawCallerPrefix
+    ? boundedIdPrefix(rawCallerPrefix, 256 - sourceHash.length - 1)
+    : '';
+  const id = `smdp-diagram-${callerPrefix ? `${callerPrefix}-` : ''}${sourceHash}`;
   return `<figure class="mermaid-diagram" data-diagram-kind="${result.scene.kind}" data-mermaid-version="${result.scene.compatibilityVersion}">${serializeDiagramScene(result.scene, id, options)}${diagnosticsHtml(result.diagnostics)}</figure>`;
 }

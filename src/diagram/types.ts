@@ -152,6 +152,8 @@ export type DiagramTextMeasure = (
 
 export interface DiagramRenderOptions {
   readonly width?: number;
+  /** Stable caller-provided component used to keep SVG fragment IDs unique within a document. */
+  readonly idPrefix?: string;
   readonly theme?: Partial<DiagramTheme>;
   readonly measureText?: DiagramTextMeasure;
   readonly maxSourceBytes?: number;

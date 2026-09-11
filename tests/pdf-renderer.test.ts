@@ -330,6 +330,26 @@ const answer = 42;
   assert.equal(extractTextRuns(pdf).filter((run) => run.value === " ").length, 0);
 });
 
+test("selects readable default syntax colors for a dark code surface", () => {
+  const pdf = renderPDFFromBlocks(
+    u8(`\`\`\`js
+const answer = 42;
+\`\`\``),
+    {
+      documentStyle: {
+        text: [0.08, 0.11, 0.18],
+        codeBackground: [0.08, 0.11, 0.18],
+      },
+    },
+  );
+  const identifier = extractColoredTextRuns(pdf).find(
+    (run) => run.value.trim() === "answer",
+  );
+
+  assert.ok(identifier);
+  assert.deepEqual(identifier.color, [0.88, 0.91, 0.97]);
+});
+
 test("keeps syntax colors on wrapped PDF code continuations", () => {
   const longLiteral = `"${"green-value-".repeat(12)}tail"`;
   const sourceLine = `const message = ${longLiteral};`;
@@ -380,6 +400,28 @@ const second = 2;
 
   assert.equal(codeBackgrounds.length, 1);
   assert.doesNotMatch(text, /<202020> Tj/);
+});
+
+test("keeps a blockquote opening border with its first line after a page break", () => {
+  const filler = Array.from({ length: 22 }, () => "Filler line.").join("\n\n");
+  const pdf = renderPDFFromBlocks(
+    u8(`${filler}\n\n> Quoted line stays with its border.`),
+    {
+      pageSize: { width: 260, height: 220 },
+      margin: 24,
+      fontSize: 12,
+      documentStyle: { blockquoteBorder: [0.123, 0.456, 0.789] },
+    },
+  );
+  const streams = Array.from(
+    decodePdf(pdf).matchAll(/stream\n([\s\S]*?)endstream/g),
+    (match) => match[1],
+  );
+  const borderPaint = "0.123 0.456 0.789 rg";
+
+  assert.equal(streams.length, 2);
+  assert.doesNotMatch(streams[0], new RegExp(borderPaint));
+  assert.match(streams[1], new RegExp(borderPaint));
 });
 
 test("keeps multiline syntax state across PDF code rows", () => {

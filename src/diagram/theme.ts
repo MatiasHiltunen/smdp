@@ -16,10 +16,14 @@ export const DEFAULT_DIAGRAM_THEME: DiagramTheme = {
 
 const SAFE_COLOR = /^(?:#[0-9a-f]{3,8}|rgba?\([\d\s.,%]+\)|hsla?\([\d\s.,%degturnrad]+\)|[a-z]+)$/i;
 
+export function isSafeDiagramColor(value: string): boolean {
+  return SAFE_COLOR.test(value.trim());
+}
+
 function safeColor(value: string | undefined, fallback: string): string {
   if (!value) return fallback;
   const trimmed = value.trim();
-  return SAFE_COLOR.test(trimmed) ? trimmed : fallback;
+  return isSafeDiagramColor(trimmed) ? trimmed : fallback;
 }
 
 export function resolveDiagramTheme(input: Partial<DiagramTheme> | undefined): DiagramTheme {

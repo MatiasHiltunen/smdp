@@ -13,7 +13,7 @@ import {
   setCanvasThemeColorsOverride,
 } from './canvas-renderer';
 
-type WorkerRenderParserOptions = Pick<ParserOptions, 'allowRawHtml' | 'baseUrl' | 'diagram'>;
+type WorkerRenderParserOptions = Pick<ParserOptions, 'allowRawHtml' | 'baseUrl' | 'diagram' | 'math'>;
 
 type InitMessage = {
   type: 'init';

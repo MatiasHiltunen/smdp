@@ -1,11 +1,40 @@
 {
   "name": "smdp",
-  "private": true,
-  "version": "0.0.0",
+  "version": "0.1.0-alpha.1",
+  "description": "Dependency-free, byte-oriented Markdown rendering for HTML, Canvas, and PDF",
   "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/MatiasHiltunen/smdp.git"
+  },
+  "homepage": "https://github.com/MatiasHiltunen/smdp#readme",
+  "bugs": {
+    "url": "https://github.com/MatiasHiltunen/smdp/issues"
+  },
+  "keywords": [
+    "markdown",
+    "parser",
+    "renderer",
+    "wasm",
+    "simd",
+    "mermaid",
+    "latex",
+    "pdf",
+    "canvas"
+  ],
+  "files": [
+    "lib-dist"
+  ],
+  "types": "./lib-dist/types/parser/index.d.ts",
+  "module": "./lib-dist/index.js",
+  "jsdelivr": "./lib-dist/index.js",
+  "unpkg": "./lib-dist/index.js",
+  "style": "./lib-dist/style.css",
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
+    "build:lib": "vite build --config vite.lib.config.ts && tsc -p tsconfig.lib.json && node --import tsx scripts/rewrite-library-declarations.ts",
     "preview": "vite preview",
     "test": "tsx --test tests/**/*.test.ts",
     "test:golden": "tsx --test tests/parser.golden.test.ts",
@@ -14,50 +43,71 @@
     "test:watch": "tsx --test --watch tests/**/*.test.ts",
     "test:e2e": "playwright test",
     "precompile": "tsx scripts/precompile-languages.ts",
-    "build:wasm": "tsx scripts/build-wasm-core.ts"
+    "build:wasm": "tsx scripts/build-wasm-core.ts",
+    "verify:lib": "node --import tsx scripts/verify-library-package.ts",
+    "verify:package": "npm run build:lib && node --import tsx scripts/verify-library-package.ts --pack",
+    "prepack": "npm run build:lib && npm run verify:lib",
+    "prepublishOnly": "npm run verify:package"
   },
   "exports": {
     ".": {
-      "types": "./src/parser/index.ts",
-      "import": "./src/parser/index.ts"
+      "types": "./lib-dist/types/parser/index.d.ts",
+      "import": "./lib-dist/index.js"
     },
     "./highlight": {
-      "types": "./src/highlight/index.ts",
-      "import": "./src/highlight/index.ts"
+      "types": "./lib-dist/types/highlight/index.d.ts",
+      "import": "./lib-dist/highlight.js"
     },
     "./diagram": {
-      "types": "./src/diagram/index.ts",
-      "import": "./src/diagram/index.ts"
+      "types": "./lib-dist/types/diagram/index.d.ts",
+      "import": "./lib-dist/diagram.js"
+    },
+    "./math": {
+      "types": "./lib-dist/types/math/index.d.ts",
+      "import": "./lib-dist/math.js"
     },
     "./parser": {
-      "types": "./src/parser/index.ts",
-      "import": "./src/parser/index.ts"
+      "types": "./lib-dist/types/parser/index.d.ts",
+      "import": "./lib-dist/index.js"
+    },
+    "./canvas": {
+      "types": "./lib-dist/types/parser/canvas-renderer.d.ts",
+      "import": "./lib-dist/canvas.js"
     },
     "./parser/canvas": {
-      "browser": "./src/parser/canvas-renderer.ts",
-      "import": "./src/parser/canvas-renderer.ts"
+      "types": "./lib-dist/types/parser/canvas-renderer.d.ts",
+      "import": "./lib-dist/canvas.js"
+    },
+    "./pdf": {
+      "types": "./lib-dist/types/parser/pdf-renderer.d.ts",
+      "import": "./lib-dist/pdf.js"
     },
     "./parser/pdf": {
-      "types": "./src/parser/pdf-renderer.ts",
-      "import": "./src/parser/pdf-renderer.ts"
+      "types": "./lib-dist/types/parser/pdf-renderer.d.ts",
+      "import": "./lib-dist/pdf.js"
     },
     "./theme": {
-      "types": "./src/theme/index.ts",
-      "import": "./src/theme/index.ts"
+      "types": "./lib-dist/types/theme/index.d.ts",
+      "import": "./lib-dist/theme.js"
     },
     "./wasm": {
-      "types": "./src/wasm/index.ts",
-      "import": "./src/wasm/index.ts"
-    }
+      "types": "./lib-dist/types/wasm/index.d.ts",
+      "import": "./lib-dist/wasm.js"
+    },
+    "./style.css": "./lib-dist/style.css",
+    "./package.json": "./package.json"
   },
-  "sideEffects": false,
+  "publishConfig": {
+    "access": "public",
+    "tag": "next"
+  },
+  "sideEffects": [
+    "./lib-dist/style.css"
+  ],
   "devDependencies": {
     "@types/node": "^25.6.0",
-    "tsx": "^4.21.0",
+    "tsx": "^4.23.13",
     "typescript": "^6.0.3",
-    "vite": "npm:rolldown-vite@7.3.1"
-  },
-  "overrides": {
-    "vite": "npm:rolldown-vite@7.3.1"
+    "vite": "^8.3.0"
   }
 }

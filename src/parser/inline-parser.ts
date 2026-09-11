@@ -7,6 +7,7 @@ import { findBracket, matchHttp, matchWww, scanUrl } from './utils';
 
 export interface InlineParseOptions {
   allowRawHtml?: boolean;
+  math?: boolean;
 }
 
 function isAsciiAlpha(byte: number): boolean {
@@ -25,6 +26,43 @@ function isEscapablePunctuation(byte: number): boolean {
     (byte >= 0x5b && byte <= 0x60) ||
     (byte >= 0x7b && byte <= 0x7e)
   );
+}
+
+function isAsciiWhitespace(byte: number): boolean {
+  return byte === 0x20 || byte === 0x09 || byte === 0x0a || byte === 0x0d;
+}
+
+function findDollarMathClose(
+  u8: Uint8Array,
+  open: number,
+  searchStart: number,
+  e: number,
+): number {
+  for (let i = Math.max(open + 1, searchStart); i < e; i++) {
+    if (u8[i] === 0x5c) { // Escaped punctuation is opaque to math delimiters.
+      i++;
+      continue;
+    }
+    if (u8[i] !== 0x24) continue; // $
+    if (i === open + 1 || isAsciiWhitespace(u8[i - 1])) continue;
+    if (i + 1 < e && isAsciiDigit(u8[i + 1])) continue;
+    return i;
+  }
+  return -1;
+}
+
+function findParenMathClose(
+  u8: Uint8Array,
+  open: number,
+  searchStart: number,
+  e: number,
+): number {
+  for (let i = Math.max(open + 2, searchStart); i + 1 < e; i++) {
+    if (u8[i] !== 0x5c) continue; // \
+    if (u8[i + 1] === 0x29) return i; // )
+    i++;
+  }
+  return -1;
 }
 
 function isEmailLocalByte(byte: number): boolean {
@@ -144,6 +182,7 @@ export function* inlineTokens(
   options: InlineParseOptions = {},
 ): Generator<InlineToken> {
   const allowRawHtml = options.allowRawHtml === true;
+  const mathEnabled = options.math !== false;
   const emStack: Array<{ char: number; pos: number }> = [];
   const strongStack: Array<{ char: number; pos: number }> = [];
   const strikeStack: number[] = [];
@@ -151,6 +190,12 @@ export function* inlineTokens(
   let inCode = false;
   let codeTicks = 0;
   let codeStart = -1;
+  // A failed opener search proves that no later opener of the same kind can
+  // close either. Successful searches consume their close before iteration
+  // resumes. Monotonic cursors therefore preserve matching while ensuring
+  // each remaining byte is searched at most once per delimiter family.
+  let dollarMathSearch = s;
+  let parenMathSearch = s;
 
   while (i < e) {
     const c = u8[i];
@@ -188,6 +233,40 @@ export function* inlineTokens(
       // Skip characters inside code spans - they'll be yielded as a single 'code' token
       i++;
       continue;
+    }
+
+    // TeX-style inline math. Code spans and escaped delimiters take
+    // precedence, while unmatched delimiters remain source-backed text.
+    if (mathEnabled && c === 0x24) { // $
+      if (i + 1 < e && u8[i + 1] === 0x24) {
+        yield { kind: 'text', s: i, e: i + 2 };
+        i += 2;
+        continue;
+      }
+      if (i + 1 < e && !isAsciiWhitespace(u8[i + 1])) {
+        const close = findDollarMathClose(u8, i, dollarMathSearch, e);
+        dollarMathSearch = close === -1 ? e : close + 1;
+        if (close !== -1) {
+          yield { kind: 'math', s: i + 1, e: close, display: false };
+          i = close + 1;
+          continue;
+        }
+      }
+    }
+
+    if (
+      mathEnabled &&
+      c === 0x5c &&
+      i + 1 < e &&
+      u8[i + 1] === 0x28 // \(
+    ) {
+      const close = findParenMathClose(u8, i, parenMathSearch, e);
+      parenMathSearch = close === -1 ? e : close + 2;
+      if (close !== -1 && close > i + 2) {
+        yield { kind: 'math', s: i + 2, e: close, display: false };
+        i = close + 2;
+        continue;
+      }
     }
 
     // A backslash removes the Markdown meaning of the following ASCII
@@ -359,6 +438,7 @@ export function* inlineTokens(
         next === 0x5f || // _
         next === 0x5c || // \
         next === 0x3c // < (angle autolink or optional raw HTML)
+        || next === 0x24 // $ (inline math)
       ) {
         break;
       }

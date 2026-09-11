@@ -13,6 +13,7 @@ import { renderHTMLFromBlocks } from './html-renderer';
 import { renderToCanvasFromBlocks } from './canvas-renderer';
 import type { PdfRenderOptions } from './pdf-renderer';
 import type { DiagramRenderOptions } from '../diagram/types';
+import type { MathRenderOptions } from '../math/types';
 import { defaultUrlAllowlist } from './utils';
 
 export interface ParserOptions {
@@ -37,6 +38,16 @@ export interface ParserOptions {
    * `mermaid` fences as highlighted source code.
    */
   diagram?: false | DiagramRenderOptions;
+  /**
+   * Configure the dependency-free experimental TeX-math subset, or set false
+   * to preserve math delimiters as literal Markdown/source code.
+   */
+  math?: false | MathRenderOptions;
+  /**
+   * Allow OffscreenCanvas worker rendering when the emitted worker is
+   * same-origin. Set false for strict CSPs or deterministic main-thread use.
+   */
+  canvasWorker?: boolean;
 }
 
 type ResolvedParserOptions = {
@@ -45,6 +56,8 @@ type ResolvedParserOptions = {
   baseUrl?: string;
   sourceLineAttributes: boolean;
   diagram: false | DiagramRenderOptions;
+  math: false | MathRenderOptions;
+  canvasWorker: boolean;
 };
 
 
@@ -60,6 +73,8 @@ export class MDParser {
       urlAllowlist: options.urlAllowlist ?? defaultUrlAllowlist,
       sourceLineAttributes: options.sourceLineAttributes ?? false,
       diagram: options.diagram ?? {},
+      math: options.math ?? {},
+      canvasWorker: options.canvasWorker ?? true,
       ...(options.baseUrl !== undefined ? { baseUrl: options.baseUrl } : {}),
     };
   }
@@ -75,6 +90,8 @@ export class MDParser {
       sourceLineAttributes:
         overrides.sourceLineAttributes ?? this.options.sourceLineAttributes,
       diagram: overrides.diagram ?? this.options.diagram,
+      math: overrides.math ?? this.options.math,
+      canvasWorker: overrides.canvasWorker ?? this.options.canvasWorker,
       ...(baseUrl !== undefined ? { baseUrl } : {}),
     };
     return renderHTMLFromBlocks(u8arr, effective);
@@ -91,6 +108,8 @@ export class MDParser {
       sourceLineAttributes:
         overrides.sourceLineAttributes ?? this.options.sourceLineAttributes,
       diagram: overrides.diagram ?? this.options.diagram,
+      math: overrides.math ?? this.options.math,
+      canvasWorker: overrides.canvasWorker ?? this.options.canvasWorker,
       ...(baseUrl !== undefined ? { baseUrl } : {}),
     };
     renderToCanvasFromBlocks(u8arr, canvas, effective);
@@ -106,6 +125,7 @@ export class MDParser {
       allowRawHtml: overrides.allowRawHtml ?? this.options.allowRawHtml,
       urlAllowlist: overrides.urlAllowlist ?? this.options.urlAllowlist,
       diagram: overrides.diagram ?? this.options.diagram,
+      math: overrides.math ?? this.options.math,
       ...(baseUrl !== undefined ? { baseUrl } : {}),
     };
     const { renderPDFFromBlocksAsync } = await import('./pdf-renderer');
@@ -148,6 +168,7 @@ export type {
   PdfResolvedImage,
 } from './pdf-renderer';
 export type { DiagramRenderOptions } from '../diagram/types';
+export type { MathRenderOptions } from '../math/types';
 export { HtmlArena } from './arena';
 export { lineSpans } from './line-parser';
 export { inlineTokens } from './inline-parser';

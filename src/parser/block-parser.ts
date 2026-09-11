@@ -23,6 +23,45 @@ import {
 
 export interface BlockParseOptions {
   allowRawHtml?: boolean;
+  math?: boolean;
+}
+
+const MATH_FENCE_META = {
+  infoString: 'math',
+  lang: 'math',
+  rawLang: 'math',
+} as const;
+
+const MAX_MATH_DELIMITER_LOOKAHEAD = 1_048_576;
+
+interface MathLookaheadState {
+  cursor: number;
+  inPartialLine: boolean;
+  dollar: Map<number, MathDelimiterQueue>;
+  bracket: Map<number, MathDelimiterQueue>;
+}
+
+interface MathDelimiterQueue {
+  positions: number[];
+  ends: number[];
+  cursor: number;
+}
+
+function trimLine(u8: Uint8Array, s: number, e: number): { s: number; e: number } {
+  s = skipSpaces(u8, s, e);
+  while (e > s && isSpace(u8[e - 1])) e--;
+  return { s, e };
+}
+
+function isExactBytes(
+  u8: Uint8Array,
+  s: number,
+  e: number,
+  first: number,
+  second: number,
+): boolean {
+  const span = trimLine(u8, s, e);
+  return span.e - span.s === 2 && u8[span.s] === first && u8[span.s + 1] === second;
 }
 
 const RAW_HTML_BLOCK_TAGS = new Set([
@@ -258,6 +297,114 @@ function skipBlockquotePrefixes(
   return { index: i, count };
 }
 
+function cacheMathDelimiterLine(
+  u8: Uint8Array,
+  lineStart: number,
+  lineEnd: number,
+  state: MathLookaheadState,
+): void {
+  const stripped = skipBlockquotePrefixes(u8, lineStart, lineEnd, lineEnd - lineStart + 1);
+  const span = trimLine(u8, stripped.index, lineEnd);
+  if (span.e - span.s !== 2) return;
+
+  let buckets: Map<number, MathDelimiterQueue> | null = null;
+  if (u8[span.s] === 0x24 && u8[span.s + 1] === 0x24) {
+    buckets = state.dollar;
+  } else if (u8[span.s] === 0x5c && u8[span.s + 1] === 0x5d) {
+    buckets = state.bracket;
+  }
+  if (!buckets) return;
+
+  let queue = buckets.get(stripped.count);
+  if (!queue) {
+    queue = { positions: [], ends: [], cursor: 0 };
+    buckets.set(stripped.count, queue);
+  }
+  queue.positions.push(lineStart);
+  queue.ends.push(lineEnd);
+}
+
+function scanNextMathDelimiterLine(
+  u8: Uint8Array,
+  limit: number,
+  state: MathLookaheadState,
+): boolean {
+  const initialCursor = state.cursor;
+  let i = initialCursor;
+
+  // A prior bounded query may have stopped in the middle of a long line. Its
+  // suffix cannot become a delimiter-only line merely because a later query
+  // resumes there, so discard the remainder before inspecting another line.
+  if (state.inPartialLine) {
+    while (i < limit && u8[i] !== 0x0a && u8[i] !== 0x0d) i++;
+    state.cursor = i;
+    if (i === limit) return i > initialCursor;
+    state.inPartialLine = false;
+  }
+
+  while (i < limit && (u8[i] === 0x0a || u8[i] === 0x0d)) i++;
+  if (i === limit) {
+    state.cursor = i;
+    return i > initialCursor;
+  }
+
+  const lineStart = i;
+  while (i < limit && u8[i] !== 0x0a && u8[i] !== 0x0d) i++;
+  if (i === limit && limit < u8.length && u8[i] !== 0x0a && u8[i] !== 0x0d) {
+    state.cursor = i;
+    state.inPartialLine = true;
+    return i > initialCursor;
+  }
+
+  cacheMathDelimiterLine(u8, lineStart, i, state);
+  state.cursor = i;
+  return i > initialCursor;
+}
+
+function hasCachedMathClose(
+  buckets: Map<number, MathDelimiterQueue>,
+  blockquoteLevel: number,
+  start: number,
+  limit: number,
+): boolean {
+  const queue = buckets.get(blockquoteLevel);
+  if (!queue) return false;
+  while (
+    queue.cursor < queue.positions.length &&
+    queue.positions[queue.cursor] < start
+  ) {
+    queue.cursor++;
+  }
+  return queue.cursor < queue.positions.length && queue.ends[queue.cursor] <= limit;
+}
+
+function findMathCloseAhead(
+  u8: Uint8Array,
+  start: number,
+  delimiter: '$$' | '\\]',
+  blockquoteLevel: number,
+  state: MathLookaheadState,
+): boolean {
+  const limit = Math.min(u8.length, start + MAX_MATH_DELIMITER_LOOKAHEAD);
+  const buckets = delimiter === '$$' ? state.dollar : state.bracket;
+
+  if (hasCachedMathClose(buckets, blockquoteLevel, start, limit)) return true;
+
+  // Opening-delimiter queries arrive in source order. If the main parser has
+  // advanced beyond the lazy scanner, candidates in the skipped region can no
+  // longer close this or any later opener.
+  if (state.cursor < start) {
+    state.cursor = start;
+    state.inPartialLine = false;
+  }
+
+  while (state.cursor < limit) {
+    if (!scanNextMathDelimiterLine(u8, limit, state)) break;
+    if (hasCachedMathClose(buckets, blockquoteLevel, start, limit)) return true;
+  }
+  return false;
+}
+
 /**
  * Events:
  *  bqOpen / bqClose
@@ -272,6 +419,14 @@ export function* blocks(
   options: BlockParseOptions = {},
 ): Generator<BlockEvent> {
   const allowRawHtml = options.allowRawHtml === true;
+  const mathEnabled = options.math !== false;
+  let mathClose: { delimiter: '$$' | '\\]'; blockquoteLevel: number } | null = null;
+  const mathLookahead: MathLookaheadState = {
+    cursor: 0,
+    inPartialLine: false,
+    dollar: new Map(),
+    bracket: new Map(),
+  };
   const st: BlockState = {
     bqLevel: 0,
     listStack: [],
@@ -309,6 +464,26 @@ export function* blocks(
       st.tableAlignments = [];
       yield { type: 'tableClose' };
       // Process the same non-table line normally below.
+    }
+
+    if (mathClose) {
+      let lineStart = start;
+      let exactBlockquoteDepth = mathClose.blockquoteLevel === 0;
+      if (mathClose.blockquoteLevel > 0) {
+        const stripped = skipBlockquotePrefixes(u8, start, end, mathClose.blockquoteLevel);
+        exactBlockquoteDepth = stripped.count === mathClose.blockquoteLevel;
+        if (stripped.count > 0) lineStart = stripped.index;
+      }
+      const closes = exactBlockquoteDepth && mathClose.delimiter === '$$'
+        ? isExactBytes(u8, lineStart, end, 0x24, 0x24)
+        : exactBlockquoteDepth && isExactBytes(u8, lineStart, end, 0x5c, 0x5d);
+      if (closes) {
+        mathClose = null;
+        yield { type: 'codeClose' };
+      } else {
+        yield { type: 'codeText', s: lineStart, e: end };
+      }
+      continue;
     }
     
     // Handle info blocks
@@ -386,6 +561,51 @@ export function* blocks(
         st.inRawSummary = false;
       }
       continue;
+    }
+
+
+    // Display math is represented with the existing buffered code events so
+    // every renderer retains the streaming block contract. Both delimiter-only
+    // and compact one-line forms are supported.
+    if (mathEnabled) {
+      const span = trimLine(u8, i, end);
+      const dollarOpen = span.e - span.s >= 2 && u8[span.s] === 0x24 && u8[span.s + 1] === 0x24;
+      const bracketOpen = span.e - span.s >= 2 && u8[span.s] === 0x5c && u8[span.s + 1] === 0x5b;
+      if (dollarOpen || bracketOpen) {
+        const closeA = dollarOpen ? 0x24 : 0x5c;
+        const closeB = dollarOpen ? 0x24 : 0x5d;
+        const contentStart = span.s + 2;
+        const hasInlineClose = span.e - contentStart >= 2 &&
+          u8[span.e - 2] === closeA && u8[span.e - 1] === closeB;
+        let hasBlockClose = false;
+        if (!hasInlineClose && span.e === contentStart) {
+          hasBlockClose = findMathCloseAhead(
+            u8,
+            end,
+            dollarOpen ? '$$' : '\\]',
+            st.bqLevel,
+            mathLookahead,
+          );
+        }
+        if (hasInlineClose || hasBlockClose) {
+          yield { type: 'codeOpen', info: MATH_FENCE_META };
+          if (hasInlineClose) {
+            if (span.e - 2 > contentStart) {
+              yield { type: 'codeText', s: contentStart, e: span.e - 2 };
+            }
+            yield { type: 'codeClose' };
+          } else if (hasBlockClose) {
+            mathClose = {
+              delimiter: dollarOpen ? '$$' : '\\]',
+              blockquoteLevel: st.bqLevel,
+            };
+          }
+          continue;
+        }
+        // An opening delimiter with trailing content must close on this line;
+        // otherwise it falls through as literal text and cannot consume later
+        // Markdown blocks.
+      }
     }
 
     if (isBlank(u8, i, end)) {
@@ -597,6 +817,11 @@ export function* blocks(
     yield { type: 'codeClose' };
     st.inFence = false;
     st.fenceInfo = undefined;
+  }
+
+  if (mathClose) {
+    yield { type: 'codeClose' };
+    mathClose = null;
   }
 
   if (st.inTable) {

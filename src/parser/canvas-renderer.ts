@@ -15,10 +15,13 @@ import type { ParserOptions } from './index';
 import { defaultUrlAllowlist, resolveUrlRelativeToBase } from './utils';
 import { bufferCodeBlock, type BufferedCodeBlock } from './code-block-buffer';
 import type { DiagramRenderResult, DiagramScene, DiagramTheme } from '../diagram/types';
+import { buildMathScene, drawMathSceneToCanvas } from '../math/index';
+import type { MathFontFamily, MathRenderOptions, MathScene } from '../math/types';
 
 // Font stacks with comprehensive Unicode support
 const FONT_STACK = '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji"';
 const FONT_STACK_MONO = 'ui-monospace, "SF Mono", Monaco, Consolas, "Liberation Mono", "Courier New", monospace, "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji"';
+const FONT_STACK_MATH = '"STIX Two Math", "Cambria Math", "Latin Modern Math", "Noto Sans Math", serif';
 
 const ORDERED_MARKER_FONT = 'bold ' + FONT_SIZE.base + 'px ' + FONT_STACK;
 const MARKER_GAP = 8;
@@ -364,6 +367,7 @@ function renderRawHtmlTableCellContent(
     baseUrl,
     true,
     true,
+    false,
   );
 
   ctx.restore();
@@ -610,6 +614,57 @@ function getTokenColors(): Record<HighlightTokenKind, string> {
   };
 }
 
+function getMathFontString(font: MathFontFamily, size: number): string {
+  if (font === 'mono') return `${size}px ${FONT_STACK_MONO}`;
+  if (font === 'bold') return `bold ${size}px ${FONT_STACK_MATH}`;
+  if (font === 'boldItalic') return `bold italic ${size}px ${FONT_STACK_MATH}`;
+  if (font === 'italic') return `italic ${size}px ${FONT_STACK_MATH}`;
+  return `${size}px ${FONT_STACK_MATH}`;
+}
+
+function buildCanvasMathScene(
+  source: Uint8Array,
+  ctx: CanvasRenderingContext2D,
+  fontSize: number,
+  color: string,
+  options: false | MathRenderOptions | undefined,
+  display: boolean,
+): MathScene | undefined {
+  if (options === false) return undefined;
+  const configured = options ?? {};
+  const previousFont = ctx.font;
+  const result = buildMathScene(source, {
+    ...configured,
+    display,
+    fontSize: configured.fontSize ?? fontSize,
+    color: configured.color ?? color,
+    measureText: configured.measureText ?? ((text, size, font) => {
+      const canvasFont = getMathFontString(font, size);
+      const width = measureWidth(ctx, text, canvasFont);
+      ctx.font = previousFont;
+      return width;
+    }),
+  });
+  ctx.font = previousFont;
+  return result.scene;
+}
+
+function paintCanvasMathScene(
+  scene: MathScene,
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  maxWidth?: number,
+): void {
+  drawMathSceneToCanvas(
+    ctx,
+    scene,
+    x,
+    y + scene.baseline,
+    maxWidth === undefined ? {} : { maxWidth },
+  );
+}
+
 /**
  * Measure the width of inline content
  */
@@ -619,6 +674,7 @@ function measureInlineContent(
   e: number,
   ctx: CanvasRenderingContext2D,
   baseSize: number,
+  mathOptions: false | MathRenderOptions | undefined = {},
 ): number {
   let width = 0;
   let currentBold = false;
@@ -626,7 +682,7 @@ function measureInlineContent(
   let currentSize = baseSize;
   let currentMono = false;
 
-  for (const tok of inlineTokens(u8, s, e)) {
+  for (const tok of inlineTokens(u8, s, e, { math: mathOptions !== false })) {
     switch (tok.kind) {
       case 'text': {
         const text = TD.decode(u8.subarray(tok.s, tok.e));
@@ -639,6 +695,18 @@ function measureInlineContent(
         const codeSize = Math.round(baseSize * 0.9);
         const font = getFontString(currentBold, currentItalic, codeSize, true);
         width += measureWidth(ctx, text, font) + 12; // padding
+        break;
+      }
+      case 'math': {
+        const scene = buildCanvasMathScene(
+          u8.subarray(tok.s, tok.e),
+          ctx,
+          currentSize,
+          getThemeColors().text,
+          mathOptions,
+          false,
+        );
+        width += scene?.width ?? measureWidth(ctx, TD.decode(u8.subarray(tok.s, tok.e)));
         break;
       }
       case 'strongOpen':
@@ -692,6 +760,7 @@ function renderCellContent(
   baseSize: number,
   align: 'left' | 'center' | 'right',
   color: string,
+  mathOptions: false | MathRenderOptions | undefined = {},
 ): void {
   ctx.save();
   ctx.beginPath();
@@ -699,7 +768,7 @@ function renderCellContent(
   ctx.clip();
   
   // Measure total width for alignment
-  const totalWidth = measureInlineContent(u8, s, e, ctx, baseSize);
+  const totalWidth = measureInlineContent(u8, s, e, ctx, baseSize, mathOptions);
   
   let offsetX = x;
   if (align === 'center') {
@@ -712,7 +781,7 @@ function renderCellContent(
   let isBold = false;
   let isItalic = false;
 
-  for (const tok of inlineTokens(u8, s, e)) {
+  for (const tok of inlineTokens(u8, s, e, { math: mathOptions !== false })) {
     switch (tok.kind) {
       case 'text': {
         const text = TD.decode(u8.subarray(tok.s, tok.e));
@@ -744,6 +813,25 @@ function renderCellContent(
         currentX += textWidth + paddingX * 2;
 
         ctx.fillStyle = color;
+        break;
+      }
+      case 'math': {
+        const scene = buildCanvasMathScene(
+          u8.subarray(tok.s, tok.e),
+          ctx,
+          baseSize,
+          color,
+          mathOptions,
+          false,
+        );
+        if (scene) {
+          paintCanvasMathScene(scene, ctx, currentX, y + baseSize * 0.78 - scene.baseline, maxWidth);
+          currentX += scene.width;
+        } else {
+          const text = TD.decode(u8.subarray(tok.s, tok.e));
+          ctx.fillText(text, currentX, y);
+          currentX += measureWidth(ctx, text);
+        }
         break;
       }
       case 'strongOpen':
@@ -1105,11 +1193,12 @@ function drawInline(
   baseUrl?: string,
   allowRawHtml: boolean = false,
   decodeEntities: boolean = false,
+  mathOptions: false | MathRenderOptions | undefined = {},
 ): DrawResult {
   const allowlist = urlAllowlist ?? defaultUrlAllowlist;
   let currentX = x;
   let currentY = y;
-  const line: TextSpan[] = [];
+  const line: Array<TextSpan & { mathScene?: MathScene }> = [];
   const styleStack: TextStyle[] = [];
   const themeColors = getThemeColors();
   let currentStyle: TextStyle = {
@@ -1128,16 +1217,43 @@ function drawInline(
   };
 
   const flushLine = (): void => {
+    if (line.length === 0) return;
     let lineX = x;
+    const baseLineSize = line.reduce(
+      (size, item) => Math.max(size, item.style.size || FONT_SIZE.base),
+      baseStyle.size || FONT_SIZE.base,
+    );
+    const lineAscent = line.reduce(
+      (ascent, item) => Math.max(
+        ascent,
+        item.mathScene?.ascent ?? (item.style.size || FONT_SIZE.base) * 0.78,
+      ),
+      baseLineSize * 0.78,
+    );
+    const lineDescent = line.reduce(
+      (descent, item) => Math.max(
+        descent,
+        item.mathScene?.descent ?? (item.style.size || FONT_SIZE.base) * 0.22,
+      ),
+      baseLineSize * 0.22,
+    );
+    const resolvedLineHeight = Math.max(
+      baseLineSize * LINE_HEIGHT_MULTIPLIER,
+      lineAscent + lineDescent,
+    );
+    const sharedBaselineY = currentY + lineAscent;
     
     if (!isMeasure) {
       // First pass: draw backgrounds for code/mark spans.
       let tempX = x;
       let i = 0;
-      const baseLineSize = line.length > 0 ? (line[0].style.size || FONT_SIZE.base) : FONT_SIZE.base;
-      
       while (i < line.length) {
         const span = line[i];
+        if (span.mathScene) {
+          tempX += span.mathScene.width;
+          i++;
+          continue;
+        }
         currentStyle = span.style;
         updateCtx();
         const w = ctx.measureText(span.text).width;
@@ -1148,6 +1264,7 @@ function drawInline(
           let bgEndX = tempX + w;
           let j = i + 1;
           while (j < line.length) {
+            if (line[j].mathScene) break;
             const s = line[j].style;
             if (isCodeSpan) {
               if (!s.code) break;
@@ -1161,12 +1278,11 @@ function drawInline(
           }
 
           const fontSize = span.style.size || FONT_SIZE.base;
-          const baselineOffset = baseLineSize - fontSize;
           const paddingX = isCodeSpan ? Math.max(6, fontSize * 0.35) : Math.max(2, fontSize * 0.12);
           const paddingY = isCodeSpan ? Math.max(4, fontSize * 0.3) : Math.max(2, fontSize * 0.12);
           const radius = isCodeSpan ? 3 : 2;
           const bgX = tempX - paddingX;
-          const bgY = currentY + baselineOffset - paddingY / 2;
+          const bgY = sharedBaselineY - fontSize * 0.78 - paddingY / 2;
           const bgWidth = (bgEndX - tempX) + paddingX * 2;
           const bgHeight = fontSize + paddingY;
 
@@ -1202,22 +1318,26 @@ function drawInline(
     
     // Second pass: draw text and link underlines
     lineX = x;
-    const baseLineSize = line.length > 0 ? (line[0].style.size || FONT_SIZE.base) : FONT_SIZE.base;
-    
     for (const span of line) {
+      if (span.mathScene) {
+        if (!isMeasure) {
+          const mathY = sharedBaselineY - span.mathScene.baseline;
+          paintCanvasMathScene(span.mathScene, ctx, lineX, mathY);
+        }
+        lineX += span.mathScene.width;
+        continue;
+      }
       currentStyle = span.style;
       updateCtx();
       const w = measureWidth(ctx, span.text);
       if (!isMeasure) {
-        // Adjust y position to maintain baseline alignment for different font sizes
         const fontSize = currentStyle.size || FONT_SIZE.base;
-        const baselineOffset = baseLineSize - fontSize; // Shift smaller fonts down
-        
-        ctx.fillText(span.text, lineX, currentY + baselineOffset);
+        const textY = sharedBaselineY - fontSize * 0.78;
+        ctx.fillText(span.text, lineX, textY);
         
         if (currentStyle.link || currentStyle.underline) {
           // Draw underline below the text baseline
-          const underlineY = currentY + baselineOffset + fontSize + 1;
+          const underlineY = textY + fontSize + 1;
           ctx.beginPath();
           ctx.moveTo(lineX, underlineY);
           ctx.lineTo(lineX + w, underlineY);
@@ -1226,7 +1346,7 @@ function drawInline(
           ctx.stroke();
         }
         if (currentStyle.strike) {
-          const strikeY = currentY + baselineOffset + fontSize * 0.55;
+          const strikeY = textY + fontSize * 0.55;
           ctx.beginPath();
           ctx.moveTo(lineX, strikeY);
           ctx.lineTo(lineX + w, strikeY);
@@ -1239,7 +1359,7 @@ function drawInline(
     }
     
     line.length = 0;
-    currentY += (currentStyle.size || FONT_SIZE.base) * LINE_HEIGHT_MULTIPLIER;
+    currentY += resolvedLineHeight;
     currentX = x;
   };
 
@@ -1436,7 +1556,30 @@ function drawInline(
     }
   };
 
-  const inlineParseOptions = allowRawHtml ? { allowRawHtml: true } : undefined;
+  const addMath = (source: Uint8Array): void => {
+    const scene = buildCanvasMathScene(
+      source,
+      ctx,
+      currentStyle.size || FONT_SIZE.base,
+      currentStyle.color || themeColors.text,
+      mathOptions,
+      false,
+    );
+    if (!scene) {
+      addText(`$${TD.decode(source)}$`);
+      return;
+    }
+    if (line.length > 0 && currentX - x + scene.width > maxWidth) {
+      flushLine();
+    }
+    line.push({ text: '', style: { ...currentStyle }, mathScene: scene });
+    currentX += scene.width;
+  };
+
+  const inlineParseOptions = {
+    ...(allowRawHtml ? { allowRawHtml: true } : {}),
+    math: mathOptions !== false,
+  };
   const RECURSION_LIMIT = 8;
 
   const processRange = (rangeStart: number, rangeEnd: number, depth: number): void => {
@@ -1465,6 +1608,10 @@ function drawInline(
         popStyle();
         break;
       }
+
+      case 'math':
+        addMath(u8.subarray(tok.s, tok.e));
+        break;
 
       case 'img': {
         const altText = TD.decode(u8.subarray(tok.altS, tok.altE));
@@ -1831,6 +1978,7 @@ function renderCanvas(
         baseUrl,
         parserOptions.allowRawHtml === true,
         true,
+        parserOptions.math,
       );
       if (rawRes.y > y) {
         y = rawRes.y;
@@ -1840,7 +1988,10 @@ function renderCanvas(
     pendingRawHtmlTableLines = null;
   };
 
-  const blockParseOptions = parserOptions.allowRawHtml ? { allowRawHtml: true } : undefined;
+  const blockParseOptions = {
+    ...(parserOptions.allowRawHtml ? { allowRawHtml: true } : {}),
+    math: parserOptions.math !== false,
+  };
   for (const ev of blocks(u8, blockParseOptions)) {
     if (pendingRawHtmlTableLines && ev.type !== 'rawHtmlLine') {
       flushPendingRawHtmlTable();
@@ -1916,6 +2067,7 @@ function renderCanvas(
           baseUrl,
           parserOptions.allowRawHtml === true,
           true,
+          parserOptions.math,
         );
         y = hRes.y;
         if (!isMeasure && (level === 0 || level === 1)) {
@@ -2031,6 +2183,7 @@ function renderCanvas(
           baseUrl,
           parserOptions.allowRawHtml === true,
           true,
+          parserOptions.math,
         );
         y = liRes.y + baseSize * 0.8;
         break;
@@ -2078,6 +2231,8 @@ function renderCanvas(
           urlAllowlist,
           baseUrl,
           parserOptions.allowRawHtml === true,
+          false,
+          parserOptions.math,
         );
         currentX = pRes.x;
         y = pRes.y;
@@ -2129,6 +2284,7 @@ function renderCanvas(
           baseUrl,
           parserOptions.allowRawHtml === true,
           true,
+          parserOptions.math,
         );
         if (rawRes.y > beforeY) {
           y = rawRes.y;
@@ -2157,6 +2313,31 @@ function renderCanvas(
       case 'codeClose':
         if (inCode && codeBuffer) {
           inCode = false;
+
+          if (codeLang?.trim().toLowerCase() === 'math' && parserOptions.math !== false) {
+            const block = bufferCodeBlock(u8, codeBuffer);
+            const scene = buildCanvasMathScene(
+              block.bytes,
+              ctx,
+              FONT_SIZE.base * 1.16,
+              themeColors.text,
+              parserOptions.math,
+              true,
+            );
+            if (scene) {
+              const mathWidth = Math.max(1, maxWidth - indent);
+              const scale = Math.min(1, mathWidth / Math.max(1, scene.width));
+              if (!isMeasure) {
+                paintCanvasMathScene(scene, ctx, contentLeft + indent, y, mathWidth);
+              }
+              y += scene.height * scale;
+              codeBlockIndex++;
+              codeBuffer = null;
+              codeLang = undefined;
+              y += FONT_SIZE.base * LINE_HEIGHT_MULTIPLIER * 1.5;
+              break;
+            }
+          }
 
           if (codeLang?.trim().toLowerCase() === 'mermaid' && parserOptions.diagram !== false) {
             const diagramModule = requestCanvasDiagramModule(opts.onImageLoad);
@@ -2298,7 +2479,7 @@ function renderCanvas(
           for (let i = 0; i < pendingTableHeader.cells.length; i++) {
             const cell = pendingTableHeader.cells[i];
             ctx.font = 'bold ' + FONT_SIZE.base + 'px ' + FONT_STACK;
-            const width = measureInlineContent(u8, cell.s, cell.e, ctx, FONT_SIZE.base);
+            const width = measureInlineContent(u8, cell.s, cell.e, ctx, FONT_SIZE.base, parserOptions.math);
             tableColWidths[i] = Math.max(tableColWidths[i], width + cellPadding * 2);
           }
           
@@ -2307,7 +2488,7 @@ function renderCanvas(
             for (let i = 0; i < Math.min(row.cells.length, numCols); i++) {
               const cell = row.cells[i];
               ctx.font = FONT_SIZE.base + 'px ' + FONT_STACK;
-              const width = measureInlineContent(u8, cell.s, cell.e, ctx, FONT_SIZE.base);
+              const width = measureInlineContent(u8, cell.s, cell.e, ctx, FONT_SIZE.base, parserOptions.math);
               tableColWidths[i] = Math.max(tableColWidths[i], width + cellPadding * 2);
             }
           }
@@ -2363,6 +2544,7 @@ function renderCanvas(
                 FONT_SIZE.base,
                 cell.align,
                 themeColors.text,
+                parserOptions.math,
               );
               
               x += cellWidth;
@@ -2405,6 +2587,7 @@ function renderCanvas(
                   FONT_SIZE.base,
                   align,
                   themeColors.textSecondary,
+                  parserOptions.math,
                 );
               }
               
@@ -2838,7 +3021,7 @@ function htmlCanvasToBlob(canvas: HTMLCanvasElement): Promise<Blob> {
   });
 }
 
-type WorkerRenderParserOptions = Pick<ParserOptions, 'allowRawHtml' | 'baseUrl' | 'diagram'>;
+type WorkerRenderParserOptions = Pick<ParserOptions, 'allowRawHtml' | 'baseUrl' | 'diagram' | 'math'>;
 
 type WorkerInitMessage = {
   type: 'init';
@@ -2972,6 +3155,14 @@ function getOrCreateWorkerCanvasState(canvas: HTMLCanvasElement): WorkerCanvasSt
 
   try {
     ensureWorkerShutdownHook();
+    // Module workers must be same-origin. A library loaded directly from a CDN
+    // therefore stays on the main thread instead of transferring the canvas to
+    // a worker that the browser will reject asynchronously.
+    if (typeof location !== 'undefined' && new URL(import.meta.url).origin !== location.origin) {
+      return null;
+    }
+    // Keep this constructor shape literal so Vite emits the worker as a
+    // package-local JavaScript asset rather than inlining its TypeScript source.
     const worker = new Worker(new URL('./canvas-renderer.worker.ts', import.meta.url), { type: 'module' });
     activeCanvasWorkers.add(worker);
     const offscreen = canvas.transferControlToOffscreen();
@@ -3090,6 +3281,20 @@ function renderToCanvasFromWorker(u8: Uint8Array, canvas: HTMLCanvasElement, opt
             },
           }
         : {}),
+    ...(options.math === false
+      ? { math: false as const }
+      : options.math
+        ? {
+            math: {
+              ...(options.math.fontSize !== undefined ? { fontSize: options.math.fontSize } : {}),
+              ...(options.math.color !== undefined ? { color: options.math.color } : {}),
+              ...(options.math.maxSourceBytes !== undefined ? { maxSourceBytes: options.math.maxSourceBytes } : {}),
+              ...(options.math.maxNodes !== undefined ? { maxNodes: options.math.maxNodes } : {}),
+              ...(options.math.maxDepth !== undefined ? { maxDepth: options.math.maxDepth } : {}),
+              ...(options.math.maxCommands !== undefined ? { maxCommands: options.math.maxCommands } : {}),
+            },
+          }
+        : {}),
   };
 
   const themeColors = getThemeColors();
@@ -3167,7 +3372,7 @@ export function renderToCanvasFromBlocks(u8: Uint8Array, canvas: HTMLCanvasEleme
   const allowlist = options.urlAllowlist ?? defaultUrlAllowlist;
   const hasCustomAllowlist = allowlist !== defaultUrlAllowlist;
   const existingWorkerState = workerCanvasStates.get(canvas);
-  const allowWorkerForRender = shouldUseWorkerRenderer(canvas, hasCustomAllowlist);
+  const allowWorkerForRender = options.canvasWorker !== false && shouldUseWorkerRenderer(canvas, hasCustomAllowlist);
 
   if (existingWorkerState) {
     // Once a canvas is transferred to worker mode, it cannot safely return to

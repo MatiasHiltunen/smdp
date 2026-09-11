@@ -9,7 +9,7 @@ import {
   BinaryReader,
 } from './language-core';
 import { LANGUAGE_BINARY, fromBase64 } from './precompiled';
-import { HtmlArena } from '../parser';
+import { HtmlArena } from '../parser/arena';
 
 const NON_CLASS_RE = /[^a-z0-9+#-]+/g;
 

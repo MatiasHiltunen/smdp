@@ -1,0 +1,27 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "emitDeclarationOnly": true,
+    "declaration": true,
+    "declarationMap": false,
+    "rootDir": "./src",
+    "outDir": "./lib-dist/types",
+    "types": []
+  },
+  "include": [
+    "src/parser/index.ts",
+    "src/parser/canvas-renderer.ts",
+    "src/parser/pdf-renderer.ts",
+    "src/highlight/index.ts",
+    "src/diagram/index.ts",
+    "src/math/index.ts",
+    "src/theme/index.ts",
+    "src/wasm/index.ts"
+  ],
+  "exclude": [
+    "src/client",
+    "src/main.ts",
+    "src/parser/canvas-renderer.worker.ts"
+  ]
+}

@@ -1,4 +1,4 @@
-import { HtmlArena } from '../parser';
+import { HtmlArena } from '../parser/arena';
 import { tryTokenizeWithWasm } from '../wasm/core';
 import type { WasmLanguageProfile } from '../wasm/types';
 

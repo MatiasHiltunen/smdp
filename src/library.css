@@ -1,0 +1,275 @@
+:where(.smdp-document, .markdown-viewer) {
+  --smdp-bg: #ffffff;
+  --smdp-surface: #f6f8fa;
+  --smdp-text: #1f2328;
+  --smdp-muted: #59636e;
+  --smdp-border: #d0d7de;
+  --smdp-accent: #0969da;
+  --smdp-danger: #cf222e;
+  box-sizing: border-box;
+  color: var(--smdp-text);
+  font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  font-size: 1rem;
+  line-height: 1.65;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+:where(.smdp-document, .markdown-viewer)[data-theme="dark"],
+[data-theme="dark"] :where(.smdp-document, .markdown-viewer) {
+  --smdp-bg: #0d1117;
+  --smdp-surface: #161b22;
+  --smdp-text: #e6edf3;
+  --smdp-muted: #9198a1;
+  --smdp-border: #3d444d;
+  --smdp-accent: #58a6ff;
+  --smdp-danger: #ff7b72;
+}
+
+:where(.smdp-document, .markdown-viewer) *,
+:where(.smdp-document, .markdown-viewer) *::before,
+:where(.smdp-document, .markdown-viewer) *::after {
+  box-sizing: border-box;
+}
+
+:where(.smdp-document, .markdown-viewer) > :first-child {
+  margin-top: 0;
+}
+
+:where(.smdp-document, .markdown-viewer) > :last-child {
+  margin-bottom: 0;
+}
+
+:where(.smdp-document, .markdown-viewer) h1,
+:where(.smdp-document, .markdown-viewer) h2,
+:where(.smdp-document, .markdown-viewer) h3,
+:where(.smdp-document, .markdown-viewer) h4,
+:where(.smdp-document, .markdown-viewer) h5,
+:where(.smdp-document, .markdown-viewer) h6 {
+  color: var(--smdp-text);
+  font-weight: 700;
+  line-height: 1.24;
+  margin: 1.5em 0 0.55em;
+  overflow-wrap: break-word;
+}
+
+:where(.smdp-document, .markdown-viewer) h1 {
+  border-bottom: 1px solid var(--smdp-border);
+  font-size: 2rem;
+  padding-bottom: 0.3em;
+}
+
+:where(.smdp-document, .markdown-viewer) h2 {
+  border-bottom: 1px solid var(--smdp-border);
+  font-size: 1.5rem;
+  padding-bottom: 0.25em;
+}
+
+:where(.smdp-document, .markdown-viewer) h3 { font-size: 1.25rem; }
+:where(.smdp-document, .markdown-viewer) h4 { font-size: 1.08rem; }
+
+:where(.smdp-document, .markdown-viewer) p,
+:where(.smdp-document, .markdown-viewer) ul,
+:where(.smdp-document, .markdown-viewer) ol,
+:where(.smdp-document, .markdown-viewer) blockquote,
+:where(.smdp-document, .markdown-viewer) pre,
+:where(.smdp-document, .markdown-viewer) table {
+  margin: 0 0 1rem;
+}
+
+:where(.smdp-document, .markdown-viewer) a {
+  color: var(--smdp-accent);
+  text-decoration-thickness: 0.08em;
+  text-underline-offset: 0.16em;
+}
+
+:where(.smdp-document, .markdown-viewer) a:hover {
+  text-decoration-thickness: 0.13em;
+}
+
+:where(.smdp-document, .markdown-viewer) img {
+  height: auto;
+  max-width: 100%;
+}
+
+:where(.smdp-document, .markdown-viewer) code,
+:where(.smdp-document, .markdown-viewer) pre {
+  font-family: ui-monospace, "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+}
+
+:where(.smdp-document, .markdown-viewer) :not(pre) > code {
+  background: var(--smdp-surface);
+  border: 1px solid var(--smdp-border);
+  border-radius: 0.35rem;
+  font-size: 0.9em;
+  padding: 0.12em 0.35em;
+}
+
+:where(.smdp-document, .markdown-viewer) pre {
+  background: var(--smdp-surface);
+  border: 1px solid var(--smdp-border);
+  border-radius: 0.6rem;
+  max-width: 100%;
+  overflow: auto;
+  padding: 1rem;
+  tab-size: 2;
+}
+
+:where(.smdp-document, .markdown-viewer) pre code {
+  background: transparent;
+  border: 0;
+  font-size: 0.88rem;
+  padding: 0;
+  white-space: pre;
+}
+
+:where(.smdp-document, .markdown-viewer) blockquote {
+  border-left: 0.25rem solid var(--smdp-accent);
+  color: var(--smdp-muted);
+  padding: 0.2rem 0 0.2rem 1rem;
+}
+
+:where(.smdp-document, .markdown-viewer) ul,
+:where(.smdp-document, .markdown-viewer) ol {
+  padding-left: 1.65rem;
+}
+
+:where(.smdp-document, .markdown-viewer) li + li {
+  margin-top: 0.25rem;
+}
+
+:where(.smdp-document, .markdown-viewer) .task-list-item {
+  list-style: none;
+}
+
+:where(.smdp-document, .markdown-viewer) .task-list-item::marker {
+  content: "";
+}
+
+:where(.smdp-document, .markdown-viewer) .task-list-item-checkbox {
+  accent-color: var(--smdp-accent);
+  margin: 0 0.45rem 0 -1.4rem;
+  vertical-align: 0.05em;
+}
+
+:where(.smdp-document, .markdown-viewer) table {
+  border-collapse: collapse;
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  width: max-content;
+}
+
+:where(.smdp-document, .markdown-viewer) th,
+:where(.smdp-document, .markdown-viewer) td {
+  border: 1px solid var(--smdp-border);
+  padding: 0.5rem 0.75rem;
+  vertical-align: top;
+}
+
+:where(.smdp-document, .markdown-viewer) th {
+  background: var(--smdp-surface);
+  font-weight: 650;
+}
+
+:where(.smdp-document, .markdown-viewer) hr {
+  border: 0;
+  border-top: 1px solid var(--smdp-border);
+  margin: 1.5rem 0;
+}
+
+:where(.smdp-document, .markdown-viewer) .info-block {
+  background: var(--smdp-surface);
+  border: 1px solid var(--smdp-border);
+  border-left: 0.3rem solid var(--smdp-accent);
+  border-radius: 0.45rem;
+  margin: 1rem 0;
+  padding: 0.8rem 1rem;
+}
+
+:where(.smdp-document, .markdown-viewer) .info-block.error {
+  border-left-color: var(--smdp-danger);
+}
+
+:where(.smdp-document, .markdown-viewer) .mermaid-diagram,
+:where(.smdp-document, .markdown-viewer) .math-expression--display {
+  max-width: 100%;
+  overflow-x: auto;
+  overscroll-behavior-inline: contain;
+}
+
+:where(.smdp-document, .markdown-viewer) .mermaid-diagram {
+  margin: 1.25rem 0;
+}
+
+:where(.smdp-document, .markdown-viewer) .mermaid-diagram__svg {
+  display: block;
+  height: auto;
+  max-width: none;
+}
+
+:where(.smdp-document, .markdown-viewer) .math-expression--inline {
+  display: inline-flex;
+  line-height: 1;
+  max-width: 100%;
+  vertical-align: -0.22em;
+}
+
+:where(.smdp-document, .markdown-viewer) .math-expression--inline .math-expression__svg {
+  display: block;
+  height: auto;
+  max-width: 100%;
+  overflow: visible;
+}
+
+:where(.smdp-document, .markdown-viewer) .math-expression--display {
+  display: flex;
+  justify-content: center;
+  margin: 1.25rem 0;
+  padding: 0.5rem 0.25rem;
+}
+
+:where(.smdp-document, .markdown-viewer) .math-expression--display .math-expression__svg {
+  display: block;
+  flex: 0 0 auto;
+}
+
+:where(.smdp-document, .markdown-viewer) .mermaid-diagram--error,
+:where(.smdp-document, .markdown-viewer) .math-expression--error {
+  color: var(--smdp-danger);
+}
+
+:where(.smdp-document, .markdown-viewer) .footnotes {
+  border-top: 1px solid var(--smdp-border);
+  color: var(--smdp-muted);
+  font-size: 0.9rem;
+  margin-top: 2rem;
+  padding-top: 1rem;
+}
+
+@media (max-width: 40rem) {
+  :where(.smdp-document, .markdown-viewer) h1 { font-size: 1.7rem; }
+  :where(.smdp-document, .markdown-viewer) h2 { font-size: 1.35rem; }
+  :where(.smdp-document, .markdown-viewer) pre { padding: 0.75rem; }
+  :where(.smdp-document, .markdown-viewer) th,
+  :where(.smdp-document, .markdown-viewer) td { padding: 0.42rem 0.6rem; }
+}
+
+@media print {
+  :where(.smdp-document, .markdown-viewer) {
+    --smdp-bg: #ffffff;
+    --smdp-surface: #f6f8fa;
+    --smdp-text: #111111;
+    --smdp-muted: #444444;
+    --smdp-border: #bbbbbb;
+    --smdp-accent: #174ea6;
+  }
+
+  :where(.smdp-document, .markdown-viewer) .mermaid-diagram,
+  :where(.smdp-document, .markdown-viewer) .math-expression--display,
+  :where(.smdp-document, .markdown-viewer) pre,
+  :where(.smdp-document, .markdown-viewer) table {
+    break-inside: avoid;
+    overflow: visible;
+  }
+}

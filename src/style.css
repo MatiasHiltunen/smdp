@@ -615,6 +615,43 @@ body.mode-editor .editor-pane-host {
   margin-top: 0.75rem;
 }
 
+.markdown-viewer .math-expression {
+  color: inherit;
+  max-width: 100%;
+}
+
+.markdown-viewer .math-expression--inline {
+  display: inline-flex;
+  line-height: 1;
+  vertical-align: -0.22em;
+}
+
+.markdown-viewer .math-expression--inline .math-expression__svg {
+  display: block;
+  height: auto;
+  max-width: 100%;
+  overflow: visible;
+}
+
+.markdown-viewer .math-expression--display {
+  display: flex;
+  justify-content: center;
+  margin: 1.25rem 0;
+  max-width: 100%;
+  overflow-x: auto;
+  padding: 0.5rem 0.25rem;
+  scrollbar-width: thin;
+}
+
+.markdown-viewer .math-expression--display .math-expression__svg {
+  display: block;
+  flex: 0 0 auto;
+}
+
+.markdown-viewer .math-expression--error {
+  color: var(--error, #dc2626);
+}
+
 .markdown-viewer .tok-kw {
   color: var(--code-kw);
   font-weight: 600;

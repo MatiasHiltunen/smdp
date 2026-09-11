@@ -1,6 +1,6 @@
 # Native Mermaid-compatible diagrams plan
 
-Status: Phase 1 implemented; compatibility closure remains in progress, 2026-09-06
+Status: initial scanner slice implemented; Phase 1 gate remains open, 2026-09-11
 
 ## Current implementation snapshot
 
@@ -325,6 +325,12 @@ This intentionally targets Mermaid syntax and visual semantics, not unsafe
 - Complete Flowchart end to end in HTML, Canvas, and vector PDF.
 - Gate: no dependency change; scalar/reference and SIMD differential tests
   agree; malformed fences never consume following Markdown.
+
+Current gate status: **open**. The no-import SIMD line scanner, checked-memory
+bridge, bounded batch handling, renderer adapters, diagnostics, and malformed
+fence recovery are present. The metric handshake, WASM scene decoder and theme
+packing, semantic Flowchart implementation inside WASM, and full
+scalar/reference-versus-SIMD semantic differential corpus are not yet present.
 
 ### Phase 2: graph families
 

@@ -283,6 +283,43 @@ body.frame-mode-none .app-shell.mode-html .viewer-pane {
   min-width: 38rem;
 }
 
+.markdown-viewer .math-expression {
+  color: inherit;
+  max-width: 100%;
+}
+
+.markdown-viewer .math-expression--inline {
+  display: inline-flex;
+  line-height: 1;
+  vertical-align: -0.22em;
+}
+
+.markdown-viewer .math-expression--inline .math-expression__svg {
+  display: block;
+  height: auto;
+  max-width: 100%;
+  overflow: visible;
+}
+
+.markdown-viewer .math-expression--display {
+  display: flex;
+  justify-content: center;
+  margin: var(--space-5) 0;
+  max-width: 100%;
+  overflow-x: auto;
+  padding: var(--space-2) var(--space-1);
+  scrollbar-width: thin;
+}
+
+.markdown-viewer .math-expression--display .math-expression__svg {
+  display: block;
+  flex: 0 0 auto;
+}
+
+.markdown-viewer .math-expression--error {
+  color: var(--error, #dc2626);
+}
+
 /* Labeled document actions */
 
 .fab-menu {

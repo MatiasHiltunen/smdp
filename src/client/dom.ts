@@ -2,6 +2,7 @@ import {
   defaultUrlAllowlist,
   resolveUrlRelativeToBase,
 } from "../parser/utils";
+import { isSafeDiagramColor } from "../diagram/theme";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const BLOCKED_HTML_TAGS = new Set([
@@ -42,6 +43,7 @@ const SAFE_SVG_ATTRS = new Set([
   "height",
   "role",
   "aria-labelledby",
+  "aria-label",
   "preserveaspectratio",
   "id",
   "x",
@@ -73,11 +75,27 @@ const SAFE_SVG_ATTRS = new Set([
   "font-size",
   "font-weight",
   "font-style",
+  "font-family",
+  "overflow",
+  "stroke-linecap",
+  "stroke-linejoin",
+  "data-source-start",
+  "data-source-end",
 ]);
 const SAFE_SVG_NUMBER = /^[-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?$/i;
 const SAFE_SVG_NUMBER_LIST = /^[-+\d.e,\s]+$/i;
-const SAFE_SVG_COLOR = /^(?:none|context-stroke|#[0-9a-f]{3,8}|[a-z]+|var\(--diagram-[a-z0-9-]+,\s*#[0-9a-f]{3,8}\))$/i;
+const SAFE_SVG_COLOR_VARIABLE = /^var\(--diagram-[a-z0-9-]+,\s*(.+)\)$/i;
 const SAFE_SVG_PATH = /^[MmLlHhVvCcZz0-9+\-.,\s]+$/;
+const SAFE_SVG_MARKER = /^url\(#smdp-diagram-[a-zA-Z0-9_-]{1,256}-arrow\)$/;
+
+export function isSafeSvgPaint(value: string): boolean {
+  const trimmed = value.trim();
+  const keyword = trimmed.toLowerCase();
+  if (keyword === "none" || keyword === "context-stroke") return true;
+  if (isSafeDiagramColor(trimmed)) return true;
+  const variable = SAFE_SVG_COLOR_VARIABLE.exec(trimmed);
+  return variable !== null && isSafeDiagramColor(variable[1]);
+}
 
 export const createElement = <T extends keyof HTMLElementTagNameMap>(tag: T) =>
   document.createElement(tag) as HTMLElementTagNameMap[T];
@@ -155,8 +173,8 @@ function enforceAnchorSafety(element: Element): void {
 function isSafeSvgAttribute(name: string, value: string): boolean {
   if (!SAFE_SVG_ATTRS.has(name)) return false;
   const trimmed = value.trim();
-  if (name === "fill" || name === "stroke") return SAFE_SVG_COLOR.test(trimmed);
-  if (name === "marker-end") return trimmed === "url(#arrow)";
+  if (name === "fill" || name === "stroke") return isSafeSvgPaint(trimmed);
+  if (name === "marker-end") return SAFE_SVG_MARKER.test(trimmed);
   if (name === "d") return trimmed.length <= 100_000 && SAFE_SVG_PATH.test(trimmed);
   if (name === "points" || name === "stroke-dasharray" || name === "viewbox") {
     return trimmed.length <= 100_000 && SAFE_SVG_NUMBER_LIST.test(trimmed);
@@ -167,7 +185,8 @@ function isSafeSvgAttribute(name: string, value: string): boolean {
     name === "rx" || name === "ry" || name === "width" || name === "height" ||
     name === "stroke-width" || name === "opacity" || name === "markerwidth" ||
     name === "markerheight" || name === "refx" || name === "refy" ||
-    name === "font-size" || name === "font-weight"
+    name === "font-size" || name === "font-weight" ||
+    name === "data-source-start" || name === "data-source-end"
   ) {
     return SAFE_SVG_NUMBER.test(trimmed);
   }
@@ -175,6 +194,12 @@ function isSafeSvgAttribute(name: string, value: string): boolean {
     return /^[a-zA-Z0-9_\-\s]+$/.test(trimmed);
   }
   if (name === "font-style") return trimmed === "italic" || trimmed === "normal";
+  if (name === "font-family") return trimmed.length <= 512 && /^[a-zA-Z0-9 "'.,-]+$/.test(trimmed);
+  if (name === "overflow") return trimmed === "visible" || trimmed === "hidden";
+  if (name === "stroke-linecap" || name === "stroke-linejoin") {
+    return trimmed === "round" || trimmed === "butt" || trimmed === "square" || trimmed === "miter" || trimmed === "bevel";
+  }
+  if (name === "aria-label") return trimmed.length <= 2_048;
   if (name === "text-anchor") return trimmed === "start" || trimmed === "middle" || trimmed === "end";
   if (name === "role") return trimmed === "img";
   if (name === "orient") return trimmed === "auto" || trimmed === "auto-start-reverse";
