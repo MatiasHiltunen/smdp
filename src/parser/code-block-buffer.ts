@@ -1,4 +1,4 @@
-export type CodeBlockSourceSpan = Readonly<{ s: number; e: number }>;
+export type CodeBlockSourceSpan = Readonly<{ s: number; e: number; pad?: number }>;
 
 export type BufferedCodeBlock = {
   readonly bytes: Uint8Array;
@@ -16,7 +16,7 @@ export function bufferCodeBlock(
 ): BufferedCodeBlock {
   let length = 0;
   for (const span of spans) {
-    length += Math.max(0, span.e - span.s) + 1;
+    length += (span.pad ?? 0) + Math.max(0, span.e - span.s) + 1;
   }
 
   const bytes = new Uint8Array(length);
@@ -25,6 +25,7 @@ export function bufferCodeBlock(
   for (const span of spans) {
     const slice = source.subarray(span.s, span.e);
     const start = offset;
+    if (span.pad) { bytes.fill(32, offset, offset + span.pad); offset += span.pad; }
     bytes.set(slice, offset);
     offset += slice.length;
     lines.push({ s: start, e: offset });

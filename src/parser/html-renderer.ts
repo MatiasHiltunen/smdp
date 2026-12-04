@@ -6,9 +6,10 @@ import { HtmlArena } from './arena';
 import { TAG, TD, TE } from './constants';
 import { markdownDocument } from './paragraphs';
 import type { ReferenceLookup } from './references';
-import { rawTagEnd } from './raw-tag';
+import { rawParts } from './raw-block';
 import { codeSpanBytes, inlineTokens, labelText } from './inline-parser';
-import { markdownString, markdownUrl, encodeDestination } from './markdown-strings';
+import { autolinkTarget } from './autolinks';
+import { markdownString, markdownUrl } from './markdown-strings';
 import type { ListStackItem } from './types';
 import { highlightCodeBlock } from '../highlight';
 import { bufferCodeBlock } from './code-block-buffer';
@@ -139,19 +140,12 @@ function sanitizeRawHtmlTag(
   }
   const tagName = tagNameMatch[1].toLowerCase();
 
-  if (tagName === 'script' || tagName === 'style') {
-    if (!isClosing) {
-      state.suppressedTag = tagName;
-    } else if (state.suppressedTag === tagName) {
-      state.suppressedTag = null;
-    }
+  if (state.suppressedTag) {
+    if (isClosing && tagName === state.suppressedTag) state.suppressedTag = null;
     return '';
   }
-
-  if (state.suppressedTag) {
-    if (isClosing && tagName === state.suppressedTag) {
-      state.suppressedTag = null;
-    }
+  if (tagName === 'script' || tagName === 'style') {
+    if (!isClosing) state.suppressedTag = tagName;
     return '';
   }
 
@@ -261,26 +255,13 @@ function renderRawHtmlLine(
   const urlAllowlist = options.urlAllowlist ?? defaultUrlAllowlist;
   const baseUrl = options.baseUrl;
 
-  let i = s;
-  let textStart = s;
-  while (i < e) {
-    if (u8[i] === 0x3c && i + 2 < e) { // <
-      const after = rawTagEnd(u8, i, e);
-      if (after > i) {
-        if (i > textStart && !rawHtmlState.suppressedTag) {
-          writeEscapedHtmlTextInRawContext(out, u8, textStart, i);
-        }
-        const tag = sanitizeRawHtmlTag(decodeSpan(u8, i, after), urlAllowlist, baseUrl, rawHtmlState);
-        if (tag) out.writeUtf8(tag);
-        i = textStart = after;
-        continue;
-      }
+  for (const part of rawParts(u8, s, e)) {
+    if (part.tag) {
+      const tag = sanitizeRawHtmlTag(decodeSpan(u8, part.s, part.e), urlAllowlist, baseUrl, rawHtmlState);
+      if (tag) out.writeUtf8(tag);
+    } else if (!rawHtmlState.suppressedTag) {
+      writeEscapedHtmlTextInRawContext(out, u8, part.s, part.e);
     }
-    i++;
-  }
-
-  if (textStart < e && !rawHtmlState.suppressedTag) {
-    writeEscapedHtmlTextInRawContext(out, u8, textStart, e);
   }
 }
 
@@ -417,13 +398,7 @@ function renderInline(
       }
 
       case 'autolink': {
-        const label = decodeSpan(u8, tok.s, tok.e);
-        const hrefText = tok.isEmail
-          ? 'mailto:' + label
-          : tok.isWww
-            ? 'https://' + label
-            : label;
-        const resolvedHref = resolveUrlRelativeToBase(encodeDestination(hrefText), baseUrl);
+        const resolvedHref = autolinkTarget(u8, tok, baseUrl);
         const allowed = urlAllowlist(resolvedHref);
         if (allowed) {
           out.writeBytes(TAG.aOpenPre);
@@ -631,8 +606,8 @@ export async function renderHTMLFromBlocks(u8: Uint8Array, options: ParserOption
     }
   };
   
-  const openList = (kind: 'ul' | 'ol', start = 1): void => {
-    listStack.push({ kind, liOpen: false });
+  const openList = (kind: 'ul' | 'ol', start = 1, loose = false): void => {
+    listStack.push({ kind, liOpen: false, loose });
     if (kind === 'ul') {
       out.writeBytes(TAG.ulOpen);
     } else if (start === 1) {
@@ -674,43 +649,44 @@ export async function renderHTMLFromBlocks(u8: Uint8Array, options: ParserOption
   for (const ev of doc.events) {
     switch (ev.type) {
       case 'bqOpen':
-        closeListsAll();
         out.writeBytes(TAG.bqOpen);
         bqDepth++;
         break;
 
       case 'bqClose':
-        closeListsAll();
         out.writeBytes(TAG.bqClose);
         bqDepth = Math.max(0, bqDepth - 1);
         break;
 
       case 'hr':
-        closeListsAll();
         out.writeBytes(TAG.hr);
         break;
 
       case 'heading':
-        closeListsAll();
         out.writeBytes(TAG.hPre[ev.level - 1]);
         renderParagraphInline(ev);
         out.writeBytes(TAG.hClose[ev.level - 1]);
         break;
 
       case 'listOpen':
-        openList(ev.kind, ev.start);
+        openList(ev.kind, ev.start, ev.loose);
         break;
 
-      case 'listItem':
+      case 'listItem': {
         startLi(ev.task === true);
+        const hasText = ev.task || ev.s < ev.e;
+        const wrap = hasText && listStack.at(-1)?.loose;
+        if (wrap) { out.writeBytes(TAG.lf); out.writeBytes(TAG.pOpen); }
         if (ev.task) {
           out.writeAscii('<input class="task-list-item-checkbox" type="checkbox" disabled');
           if (ev.checked) out.writeAscii(' checked');
           out.writeAscii('> ');
         }
         renderParagraphInline(ev);
-        if (ev.task || ev.s < ev.e) out.writeBytes(TAG.lf);
+        if (wrap) out.writeBytes(TAG.pClose);
+        else if (hasText || ev.blockFirst) out.writeBytes(TAG.lf);
         break;
+      }
 
       case 'listClose':
         // Pop until matching kind (blocks() guarantees well-formedness)
@@ -722,26 +698,25 @@ export async function renderHTMLFromBlocks(u8: Uint8Array, options: ParserOption
         }
         break;
 
-      case 'paraLine':
-        closeListsAll();
-        out.writeBytes(TAG.pOpen);
+      case 'paraLine': {
+        const wrap = !ev.inItem || listStack.at(-1)?.loose;
+        if (wrap) out.writeBytes(TAG.pOpen);
         renderParagraphInline(ev);
-        out.writeBytes(TAG.pClose);
+        out.writeBytes(wrap ? TAG.pClose : TAG.lf);
         break;
+      }
 
       case 'paragraphBreak':
         // renderBlocks has already flushed the complete inline paragraph.
         break;
 
       case 'rawHtmlLine':
-        closeListsAll();
-        writeSourceAnchor(ev.s);
-        renderRawHtmlLine(u8, ev.s, ev.e, out, options, rawHtmlState);
+        writeSourceAnchor(ev.mapping?.[0]?.source ?? ev.s);
+        renderRawHtmlLine(ev.input ?? u8, ev.s, ev.e, out, options, { suppressedTag: null });
         out.writeBytes(TAG.lf);
         break;
 
       case 'codeOpen':
-        closeListsAll();
         inCode = true;
         codeBuffer = [];
         codeLang = ev.info?.lang ?? ev.info?.rawLang;
@@ -749,7 +724,7 @@ export async function renderHTMLFromBlocks(u8: Uint8Array, options: ParserOption
 
       case 'codeText':
         if (inCode && codeBuffer) {
-          codeBuffer.push({ s: ev.s, e: ev.e });
+          codeBuffer.push(ev);
         }
         break;
 
@@ -761,7 +736,6 @@ export async function renderHTMLFromBlocks(u8: Uint8Array, options: ParserOption
         break;
 
       case 'tableOpen':
-        closeListsAll();
         out.writeBytes(TAG.tableOpen);
         break;
 
@@ -804,7 +778,6 @@ export async function renderHTMLFromBlocks(u8: Uint8Array, options: ParserOption
         break;
 
       case 'infoOpen':
-        closeListsAll();
         switch (ev.infoType) {
           case 'info':
             out.writeBytes(TAG.infoBlockInfo);

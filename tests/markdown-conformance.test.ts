@@ -78,7 +78,9 @@ test('comparison ignores serialization and highlighter paint, not Markdown seman
 });
 
 test('scalar and actual WASM/SIMD scanners and HTML agree over multiple 64 KiB batches', async () => {
-  const body = ('> ***café\r\n> 🚀***\r\n\r\n```js\r\nconst a = 1;\r\n```\r\n\r\n').repeat(1640);
+  const body = ('> ***café\r\n> 🚀***\r\n\r\n```js\r\nconst a = 1;\r\n```\r\n\r\n' +
+    '- one\r\n  - two\r\n\r\n    café\r\n- three\r\n\r\n' +
+    '<del>\r\n*literal*\r\n</del>\r\n\r\nRead https://ex.org/(a)).\r\n\r\n').repeat(720);
   const bytes = u8('[forward]\r\n\r\n' + body + '[forward]: /last\r\n');
   assert.ok(bytes.length > 65536);
   const original = getWasmCoreStatus().enabled;

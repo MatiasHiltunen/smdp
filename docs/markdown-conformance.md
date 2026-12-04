@@ -5,12 +5,12 @@ implementation. Tests exercise SMDP's actual byte parser and renderers.
 Passing the regression gate means no example changed status unexpectedly. It
 does **not** mean SMDP is fully CommonMark- or GFM-conformant.
 
-| HTML oracle | Examples | Before this review | Now | Still different |
-| --- | ---: | ---: | ---: | ---: |
-| [CommonMark 0.31.2](https://spec.commonmark.org/0.31.2/) | 652 | 194 | 531 | 121 |
-| [GFM 0.29-gfm](https://github.github.com/gfm/) | 677 | 194 | 539 | 138 |
+| HTML oracle | Examples | Before the framework | Initial gate | Now | Still different |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [CommonMark 0.31.2](https://spec.commonmark.org/0.31.2/) | 652 | 194 | 531 | 593 | 59 |
+| [GFM 0.29-gfm](https://github.github.com/gfm/) | 677 | 194 | 539 | 607 | 70 |
 
-Both before columns were replayed against `67a3d2f` with the final comparator.
+The first measurements were replayed against `67a3d2f`; the initial gate was `841c727`.
 Some differences are product or safety policy, others are parser bugs. The
 counts include both. See the [fixture origins and licenses](../tests/fixtures/markdown/README.md).
 
@@ -53,10 +53,13 @@ An exception, an unknown option, and an empty selection are errors.
   For the 421 CommonMark and 439 GFM examples whose expected HTML is portable
   ASCII prose, headings, links or inline formatting, we independently compare
   the ordered non-whitespace glyphs to recorded Canvas `fillText` calls and
-  actual PDF `Tj` operators. Each renderer currently matches **419/421** and
-  **435/439**. This isn't pixel equivalence. Targeted tests separately assert
-  word spacing, x/y positions, font changes, hard vs. paragraph breaks,
-  table text/order, and sync/async PDF agreement.
+  actual PDF `Tj` operators. Each renderer matches **421/421** and **439/439**.
+  A separate oracle reads expected content and counters from all **148** upstream
+  list/list-item examples and compares real paint operations, including bullet counts.
+  Layout tests check hanging markers, child columns, a single task checkbox,
+  soft vs. hard breaks, word spacing, Unicode wrapping on a 128px Canvas,
+  table text/order, and native PDF text across page boundaries. These checks do
+  not imply pixel equivalence or support for every font.
 - **Byte/runtime contracts:** every upstream HTML result is replayed with
   CRLF, standalone CR and offset UTF-8 views. A multi-batch document crosses
   the actual WASM dispatch threshold and checks scalar/SIMD spans and HTML.
@@ -86,19 +89,34 @@ code-span, image, soft-break and hard-break sections and the GFM table and
 strikethrough sections now match. Table cells handle escaped pipes even in
 code, pad short rows and discard extra cells. Fenced directives remain code.
 
-Work still justified by failing examples, in priority order:
+The shared quote/list stack now tracks content columns and partial tabs.
+Blank lines can loosen only the list that actually resumes. The low-level
+`blocks()` API retains first-paragraph `listItem` and `listContinuation` spans;
+a block-first item emits its marker before its children. The logical stream
+uses one monotonic lookahead scan when lists occur, retaining one tight/loose
+flag per list in the current region, not a document tree. All upstream
+“List items” and “Tabs” examples pass. The remaining two “Lists” differences
+per suite are stripped comments; tests still verify both lists on either side.
 
-1. **Compound and loose list items.** For example, CommonMark 316 needs two
-   paragraphs in the same item. The line parser still closes lists too early
-   on blank lines. Item content columns, tab stops, nested code, and list-wide
-   tightness need a container-level solution.
-2. **Raw HTML block boundaries and policy.** Separate actual block recognition
-   failures from cases that require unsafe/verbatim HTML. Do not remove the
-   sanitizer or broaden URL schemes to make upstream examples pass. Task-list
-   CSS classes and some fenced-language classes also intentionally differ.
-3. **GFM bare autolinks.** Punctuation, email recognition and the treatment of
-   bare `www.` links differ from GFM. The CLI exposes the exact cases. Angle
-   URLs with disallowed schemes remain non-clickable by design.
+Raw block starts and terminations are recognized independently of the HTML
+allowlist. Inside a raw block, Markdown punctuation is literal. With HTML
+enabled, unsafe markup and script/style bodies are not emitted. Malformed
+inline comments follow GFM's literal-text rules. Default rendering still
+escapes raw markup rather than executing it.
+
+All 14 GFM extended-autolink examples have a second test for exact labels,
+boundaries and destinations under SMDP's navigation policy. Only 4/14 match
+the unmodified HTML oracle: seven expect HTTP for bare `www.` (SMDP uses
+HTTPS), and three expect clickable `xmpp:` (blocked unless explicitly allowed).
+The strict baseline also records CommonMark 612 and GFM 621: their core
+autolink section expects a plain email, whereas the shipping GFM extension
+links it. The upstream expected output is never changed.
+
+Remaining work: distinguish sanitizer-only differences from actual parsing
+errors in each raw-HTML case; audit URL serialization of brackets in angle
+links (e.g. CommonMark 526 and 538); and decide how language identifiers with
+Unicode or punctuation should map to safe highlighting classes. Keep the
+strict mismatches visible even when a separate policy test passes.
 
 Unicode punctuation ranges are generated offline from the recorded Unicode
 version. Named character references use checked-in [WHATWG data](https://html.spec.whatwg.org/entities.json)

@@ -9,9 +9,10 @@ interface Prepared {
   // First logical byte of each line -> byte in the original document.
   mapping?: Array<{ offset: number; source: number }>;
 }
-export type MarkdownRenderBlock = Exclude<BlockEvent, InlineBlock | { type: 'listContinuation' }> | (InlineBlock & Prepared);
+type RawLine = Extract<BlockEvent, { type: 'rawHtmlLine' }>;
+export type MarkdownRenderBlock = Exclude<BlockEvent, InlineBlock | RawLine | { type: 'listContinuation' }> | ((InlineBlock | RawLine) & Prepared);
 
-function prepare(src: Uint8Array, first: InlineBlock, rest: Continuation[] | undefined, anchors: boolean): InlineBlock & Prepared {
+function prepare(src: Uint8Array, first: InlineBlock | RawLine, rest: Array<Continuation | RawLine> | undefined, anchors: boolean): (InlineBlock | RawLine) & Prepared {
   if (!rest) return first;
   const lines = [first, ...rest];
   const last = lines[lines.length - 1];
@@ -44,23 +45,52 @@ function prepare(src: Uint8Array, first: InlineBlock, rest: Continuation[] | und
   return { ...(last.type === 'heading' ? last : first), s: contiguous ? first.s : 0, e: offset - 1, input: data, ...(mapping ? { mapping } : {}) };
 }
 
+// Tightness may only become known at the last item. A single monotonic scout
+// reads ahead on demand to the outer list's close and keeps one bit per list
+// in that region, never an event tape, a subtree rescan, or a document AST.
+function* listLayout(src: Uint8Array, options: BlockParseOptions): Generator<BlockEvent> {
+  let scout: Generator<BlockEvent> | undefined;
+  let flags: boolean[] = [], index = 0;
+  try {
+    for (const ev of blocks(src, options)) {
+      if (ev.type === 'listOpen') {
+        if (index === flags.length) {
+          scout ??= blocks(src, options);
+          flags = []; index = 0;
+          const stack: number[] = [];
+          for (let step = scout.next(); !step.done; step = scout.next()) {
+            const look = step.value;
+            if (look.type === 'listOpen') { stack.push(flags.length); flags.push(false); }
+            if (look.type === 'listClose') {
+              flags[stack.pop()!] = !!look.loose;
+              if (!stack.length) break;
+            }
+          }
+        }
+        yield flags[index++] ? { ...ev, loose: true } : ev;
+      } else yield ev;
+    }
+  } finally { scout?.return(undefined); }
+}
+
 // Keep the low-level line event API. Renderers resolve inline syntax over
 // one logical paragraph, never a document AST. Ordinary LF input is zero-copy.
-function* renderBlocks(src: Uint8Array, options: BlockParseOptions, anchors = false): Generator<MarkdownRenderBlock> {
-  let first: InlineBlock | undefined, rest: Continuation[] | undefined;
-  for (const ev of blocks(src, options)) {
-    if (ev.type === 'listContinuation' || (first?.type === 'paraLine' && ev.type === 'paraLine')) {
+function* renderBlocks(src: Uint8Array, options: BlockParseOptions, anchors = false, layout = true): Generator<MarkdownRenderBlock> {
+  let first: InlineBlock | RawLine | undefined, rest: Array<Continuation | RawLine> | undefined;
+  for (const ev of layout ? listLayout(src, options) : blocks(src, options)) {
+    if ((first?.type === 'rawHtmlLine' && ev.type === 'rawHtmlLine' && !ev.start) || ev.type === 'listContinuation' || (first?.type === 'paraLine' && ev.type === 'paraLine')) {
       (rest ??= []).push(ev);
       continue;
     }
-    if (first?.type === 'paraLine' && ev.type === 'heading' && ev.setext) {
+    if ((first?.type === 'paraLine' || (first?.type === 'listItem' && !first.blockFirst)) && ev.type === 'heading' && ev.setext) {
       (rest ??= []).push(ev);
+      if (first.type === 'listItem') yield { ...first, e: first.s, blockFirst: true };
       yield prepare(src, first, rest, anchors);
       first = rest = undefined;
       continue;
     }
     if (first) { yield prepare(src, first, rest, anchors); first = rest = undefined; }
-    if (ev.type === 'paraLine' || ev.type === 'listItem') { first = ev; continue; }
+    if (ev.type === 'paraLine' || ev.type === 'listItem' || ev.type === 'rawHtmlLine') { first = ev; continue; }
     yield ev;
   }
   if (first) yield prepare(src, first, rest, anchors);
@@ -75,7 +105,7 @@ export function markdownDocument(src: Uint8Array, options: BlockParseOptions = {
   const definitions = new Map<string, Reference>();
   let indexed = false;
   function consume(ev: MarkdownRenderBlock): number | undefined {
-    if (ev.type !== 'paraLine' && !(ev.type === 'heading' && ev.setext)) return;
+    if (ev.type !== 'paraLine' && ev.type !== 'listItem' && !(ev.type === 'heading' && ev.setext)) return;
     const input = ev.input ?? src;
     let s = ev.s;
     while (s < ev.e && input[s] === 91) {
@@ -91,7 +121,7 @@ export function markdownDocument(src: Uint8Array, options: BlockParseOptions = {
       indexed = true;
       for (let i = src.indexOf(93); i >= 0; i = src.indexOf(93, i + 1)) {
         if (src[i + 1] !== 58) continue;
-        for (const ev of renderBlocks(src, options)) consume(ev);
+        for (const ev of renderBlocks(src, options, false, false)) consume(ev);
         break;
       }
     }
@@ -99,9 +129,9 @@ export function markdownDocument(src: Uint8Array, options: BlockParseOptions = {
   };
   function* events(): Generator<MarkdownRenderBlock> {
     for (const ev of renderBlocks(src, options, anchors)) {
-      if (ev.type === 'paraLine' || (ev.type === 'heading' && ev.setext)) {
+      if (ev.type === 'paraLine' || ev.type === 'listItem' || (ev.type === 'heading' && ev.setext)) {
         const s = consume(ev)!;
-        if (s === ev.e && s !== ev.s) continue;
+        if (s === ev.e && s !== ev.s && ev.type !== 'listItem') continue;
         if (s !== ev.s) {
           yield { ...ev, s, ...(ev.mapping ? { mapping: ev.mapping.filter(p => p.offset >= s) } : {}) };
           continue;

@@ -4,7 +4,7 @@
 
 import type { InlineToken } from './types';
 import { delimiter, resolveDelimiters, type Lexeme } from './delimiters';
-import { matchHttp, matchWww, scanUrl } from './utils';
+import { bareEmails, BareWebLinks } from './autolinks';
 import { characterReference, escapable } from './markdown-strings';
 import { LabelIndex, TickIndex } from './inline-links';
 import { TD } from './constants';
@@ -218,6 +218,10 @@ function* scan(u8: Uint8Array, s: number, e: number, options: InlineParseOptions
   const allowRawHtml = options.allowRawHtml === true;
   const mathEnabled = options.math !== false;
   let i = s;
+  const emails = options.inLink ? undefined : bareEmails(u8, s, e);
+  let email = emails?.next().value;
+  let rawAnchor = false;
+  let web: BareWebLinks | undefined;
   let ticks: TickIndex | undefined, labelTicks: TickIndex | undefined, labels: LabelIndex | undefined;
   const labelCodeClose = (from: number, width: number) => (labelTicks ??= new TickIndex()).close(u8, from, e, width);
   const angleEnd = (at: number) => {
@@ -241,6 +245,8 @@ function* scan(u8: Uint8Array, s: number, e: number, options: InlineParseOptions
 
   while (i < e) {
     const c = u8[i];
+    while (email && email.s < i) email = emails!.next().value;
+    if (email && !rawAnchor && i === email.s) { yield email; i = email.e; continue; }
 
     // `code`
     if (c === 0x60) { // backtick
@@ -317,7 +323,7 @@ function* scan(u8: Uint8Array, s: number, e: number, options: InlineParseOptions
     }
 
     // CommonMark angle autolinks: <scheme:value> and <name@example.com>.
-    if (!options.inLink && c === 0x3c) { // <
+    if (!options.inLink && !rawAnchor && c === 0x3c) { // <
       const angle = scanAngleAutolink(u8, i, e);
       if (angle) {
         yield {
@@ -335,6 +341,10 @@ function* scan(u8: Uint8Array, s: number, e: number, options: InlineParseOptions
     if (allowRawHtml && c === 0x3c && i + 2 < e) { // <
       const end = rawTagEnd(u8, i, e);
       if (end > i) {
+        const name = u8[i+1] === 47 ? i+2 : i+1;
+        if ((u8[name] | 32) === 97 && (isAsciiWhitespace(u8[name+1]) || u8[name+1] === 62 || u8[name+1] === 47)) {
+          rawAnchor = name === i+1;
+        }
         yield { kind: 'rawHtml', s: i, e: end };
         i = end;
         continue;
@@ -342,7 +352,7 @@ function* scan(u8: Uint8Array, s: number, e: number, options: InlineParseOptions
     }
 
     const image = c === 33 && i + 1 < e && u8[i + 1] === 91;
-    if (image || (!options.inLink && c === 91)) {
+    if (image || (!options.inLink && !rawAnchor && c === 91)) {
       const start = image ? i + 1 : i;
       const label = (labels ??= new LabelIndex()).get(u8, start, e, labelCodeClose, angleEnd, refEnd);
       if (label?.target) {
@@ -370,14 +380,9 @@ function* scan(u8: Uint8Array, s: number, e: number, options: InlineParseOptions
       }
     }
 
-    // Autolinks: http(s)://... OR www....
-    if (!options.inLink && ((c === 0x68 && matchHttp(u8, i, e)) ||
-        (c === 0x77 && matchWww(u8, i, e)))) {
-      const isWww = c === 0x77;
-      const { hrefStart, hrefEnd } = scanUrl(u8, i, e);
-      yield { kind: 'autolink', s: hrefStart, e: hrefEnd, isWww };
-      i = hrefEnd;
-      continue;
+    if (!options.inLink && !rawAnchor && (c === 104 || c === 119)) {
+      const link = (web ??= new BareWebLinks()).at(u8, i, s, e);
+      if (link) { yield link; i = link.e; continue; }
     }
 
     if (c === 0x2a || c === 0x5f || c === 0x7e) {
@@ -391,15 +396,15 @@ function* scan(u8: Uint8Array, s: number, e: number, options: InlineParseOptions
     // Coalesce plain bytes until the next possible inline construct. UTF-8
     // continuation bytes cannot collide with these ASCII sentinels.
     let textEnd = i + 1;
-    while (textEnd < e) {
+    while (textEnd < e && textEnd !== email?.s) {
       const next = u8[textEnd];
       if (
         next === 10 || next === 38 ||
         next === 0x60 || // `
         next === 0x21 || // !
         next === 0x5b || // [
-        next === 0x68 || // h (http)
-        next === 0x77 || // w (www)
+        (next === 104 && u8[textEnd+1] === 116 && u8[textEnd+2] === 116 && u8[textEnd+3] === 112) ||
+        (next === 119 && u8[textEnd+1] === 119 && u8[textEnd+2] === 119 && u8[textEnd+3] === 46) ||
         next === 0x7e || // ~
         next === 0x2a || // *
         next === 0x5f || // _

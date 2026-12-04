@@ -24,12 +24,8 @@ export interface ListMarker {
   indent: number;
   afterStart: number;
   afterEnd: number;
+  markerEnd: number;
   start?: number;
-}
-
-export interface UrlScan {
-  hrefStart: number;
-  hrefEnd: number;
 }
 
 // Inline token types
@@ -57,15 +53,15 @@ export type BlockEvent =
   | { type: 'bqClose' }
   | { type: 'hr' }
   | { type: 'heading'; level: number; s: number; e: number; setext?: true }
-  | { type: 'listOpen'; kind: 'ul' | 'ol'; indent: number; start?: number }
-  | { type: 'listItem'; s: number; e: number; task?: boolean; checked?: boolean }
+  | { type: 'listOpen'; kind: 'ul' | 'ol'; indent: number; start?: number; loose?: true }
+  | { type: 'listItem'; s: number; e: number; task?: boolean; checked?: boolean; blockFirst?: true }
   | { type: 'listContinuation'; s: number; e: number; hardBreak?: boolean }
-  | { type: 'listClose'; kind: 'ul' | 'ol' }
-  | { type: 'rawHtmlLine'; s: number; e: number }
-  | { type: 'paraLine'; s: number; e: number; hardBreak?: boolean }
+  | { type: 'listClose'; kind: 'ul' | 'ol'; loose?: true }
+  | { type: 'rawHtmlLine'; s: number; e: number; start?: true }
+  | { type: 'paraLine'; s: number; e: number; hardBreak?: boolean; inItem?: true }
   | { type: 'paragraphBreak' }
   | { type: 'codeOpen'; info?: FenceMeta }
-  | { type: 'codeText'; s: number; e: number }
+  | { type: 'codeText'; s: number; e: number; pad?: number }
   | { type: 'codeClose' }
   | { type: 'tableOpen' }
   | { type: 'tableHeader'; cells: Array<{ s: number; e: number; align: 'left' | 'center' | 'right'; implicit?: true }> }
@@ -76,13 +72,10 @@ export type BlockEvent =
   | { type: 'footnoteDef'; idS: number; idE: number; contentS: number; contentE: number };
 
 export interface BlockState {
-  bqLevel: number;
-  listStack: Array<{ kind: 'ul' | 'ol'; indent: number; marker: number }>;
   inFence: boolean;
   fenceCh: number;
   fenceLen: number;
   fenceInfo: FenceMeta | undefined;
-  inRawSummary: boolean;
   inTable: boolean;
   tableAlignments: Array<'left' | 'center' | 'right' | undefined>;
   inInfo: boolean;
@@ -114,11 +107,14 @@ export interface DrawResult {
 export interface ListStackItem {
   kind: 'ul' | 'ol';
   liOpen: boolean;
+  loose?: boolean;
 }
 
 export interface CanvasListItem {
   kind: 'ul' | 'ol';
   counter: number;
+  loose: boolean;
+  indent: number;
 }
 
 export interface CodeBlockInfo {

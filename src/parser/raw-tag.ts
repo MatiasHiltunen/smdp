@@ -8,9 +8,29 @@ export function rawTagEnd(src: Uint8Array, s: number, e: number): number {
   let i = s + 1;
   if (src[i] === 33) {
     const comment = src[i + 1] === 45 && src[i + 2] === 45;
+    // Use GFM's strict inline comment grammar: malformed angle text stays
+    // literal. Block comments have a different termination rule.
+    if (comment) {
+      i += 3;
+      if (src[i] === 62 || (src[i] === 45 && src[i+1] === 62)) return -1;
+      for (; i + 1 < e; i++) {
+        if (src[i] !== 45 || src[i+1] !== 45) continue;
+        return i + 2 < e && src[i+2] === 62 ? i + 3 : -1;
+      }
+      return -1;
+    }
+    if (src[i+1] === 91) {
+      const opener = '[CDATA[';
+      if (s + 2 + opener.length > e) return -1;
+      for (let k = 0; k < opener.length; k++) if (src[s + 2 + k] !== opener.charCodeAt(k)) return -1;
+      for (i = s + 2 + opener.length; i + 2 < e; i++) {
+        if (src[i] === 93 && src[i+1] === 93 && src[i+2] === 62) return i + 3;
+      }
+      return -1;
+    }
+    if (!alpha(src[i+1])) return -1;
     for (i++; i < e; i++) {
-      if (src[i] === 62 && (!comment || (src[i - 1] === 45 && src[i - 2] === 45))) return i + 1;
-      if (src[i] === 60) return -1;
+      if (src[i] === 62) return i + 1;
     }
     return -1;
   }

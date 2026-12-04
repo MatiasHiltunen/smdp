@@ -1,3 +1,5 @@
+import { autolinkTarget } from './autolinks';
+import { rawVisibleText, visibleTokens } from './raw-block';
 import { markdownDocument } from './paragraphs';
 import type { ReferenceLookup } from './references';
 import { codeSpanBytes, inlineTokens, labelText } from './inline-parser';
@@ -205,6 +207,8 @@ type PdfEmbeddedTextFont = {
 type ListFrame = {
   kind: 'ul' | 'ol';
   counter: number;
+  loose: boolean;
+  indent: number;
 };
 
 type PdfInfoKind = 'info' | 'warning' | 'error' | 'success';
@@ -1827,7 +1831,7 @@ class PdfByteWriter {
 class PdfLineComposer {
   private readonly line: PdfInlineRun[] = [];
   private lineWidth = 0;
-  private pendingSpace = false;
+  private pendingSpace: PdfTextStyle | undefined;
   private readonly renderer: PdfBlockRenderer;
   private readonly x: number;
   private readonly maxWidth: number;
@@ -1862,23 +1866,41 @@ class PdfLineComposer {
 
   addSpace(style: PdfTextStyle): void {
     if (this.lineWidth === 0) return;
-    this.pendingSpace = true;
+    this.pendingSpace ??= style;
     const spaceWidth = measureTextSpan(SPACE, 0, SPACE.length, style);
     if (this.lineWidth + spaceWidth > this.currentMaxWidth()) {
       this.flush();
     }
   }
 
-  addMath(scene: MathScene, style: PdfTextStyle): void {
-    if (this.pendingSpace && this.lineWidth > 0) {
-      this.pendingSpace = false;
-      this.addTextSpan(SPACE, 0, SPACE.length, style, true);
-    }
-    if (this.lineWidth > 0 && this.lineWidth + scene.width > this.currentMaxWidth()) {
-      this.flush();
+  addMath(scene: MathScene): void {
+    const gap = this.pendingSpace ? measureTextSpan(SPACE, 0, 1, this.pendingSpace) : 0;
+    if (this.lineWidth > 0 && this.lineWidth + gap + scene.width > this.currentMaxWidth()) this.flush();
+    if (this.pendingSpace) {
+      this.appendSpace(this.pendingSpace, gap);
+      this.pendingSpace = undefined;
     }
     this.line.push({ scene, width: scene.width });
     this.lineWidth += scene.width;
+  }
+
+  private appendSpace(style: PdfTextStyle, width: number): void {
+    const last = this.line.at(-1);
+    if (last && 'bytes' in last && last.style.font === style.font && last.style.size === style.size &&
+        last.style.color === style.color && last.style.underline === style.underline &&
+        last.style.strike === style.strike && last.style.background === style.background) {
+      // Keep spaces searchable/extractable as part of a word run without
+      // extending a new link's underline back over the preceding space.
+      if (last.bytes[last.e] !== 32) {
+        const copy = new Uint8Array(last.e - last.s + 1);
+        copy.set(last.bytes.subarray(last.s, last.e));
+        copy[copy.length - 1] = 32;
+        last.bytes = copy; last.s = 0; last.e = copy.length - 1;
+      }
+      last.e++;
+      last.width += width;
+    } else this.line.push({ bytes: SPACE, s: 0, e: 1, style, width });
+    this.lineWidth += width;
   }
 
   addTextSpan(
@@ -1917,7 +1939,7 @@ class PdfLineComposer {
     this.renderer.drawInlineLine(this.line, lineX, this.lineHeight);
     this.line.length = 0;
     this.lineWidth = 0;
-    this.pendingSpace = false;
+    this.pendingSpace = undefined;
     this.lineIndex++;
   }
 
@@ -1925,7 +1947,7 @@ class PdfLineComposer {
     if (s >= e) return;
     const segmentWidth = measureTextSpan(bytes, s, e, style);
     const spaceWidth = this.pendingSpace && this.lineWidth > 0
-      ? measureTextSpan(SPACE, 0, SPACE.length, style)
+      ? measureTextSpan(SPACE, 0, SPACE.length, this.pendingSpace)
       : 0;
     let width = segmentWidth + spaceWidth;
     if (this.lineWidth > 0 && this.lineWidth + width > this.currentMaxWidth()) {
@@ -1934,7 +1956,7 @@ class PdfLineComposer {
     }
 
     if (width > this.currentMaxWidth()) {
-      this.pendingSpace = false;
+      this.pendingSpace = undefined;
       this.addLongSegment(bytes, s, e, style);
       return;
     }
@@ -1942,14 +1964,17 @@ class PdfLineComposer {
     let runBytes = bytes;
     let runStart = s;
     let runEnd = e;
-    if (this.pendingSpace && this.lineWidth > 0) {
+    if (this.pendingSpace && this.pendingSpace !== style && this.lineWidth > 0) {
+      this.appendSpace(this.pendingSpace, spaceWidth);
+      width -= spaceWidth;
+    } else if (this.pendingSpace && this.lineWidth > 0) {
       runBytes = new Uint8Array(e - s + 1);
       runBytes[0] = 0x20;
       runBytes.set(bytes.subarray(s, e), 1);
       runStart = 0;
       runEnd = runBytes.length;
     }
-    this.pendingSpace = false;
+    this.pendingSpace = undefined;
     this.line.push({
       bytes: runBytes,
       s: runStart,
@@ -2168,7 +2193,7 @@ function collectInlineRuns(
     pendingTextEnd = tok.e;
   };
 
-  for (const tok of inlineTokens(markdown, s, e, { ...inlineParseOptions, inLink: depth > 0 })) {
+  for (const tok of visibleTokens(markdown, inlineTokens(markdown, s, e, { ...inlineParseOptions, inLink: depth > 0 }))) {
     switch (tok.kind) {
       case 'entity': {
         flushText();
@@ -2230,10 +2255,8 @@ function collectInlineRuns(
 
       case 'autolink':
         flushText();
-        pushTextRun(runs, markdown, tok.s, tok.e, mergeStyle(currentStyle, {
-          color: documentColor(options, 'accent'),
-          underline: true,
-        }));
+        pushTextRun(runs, markdown, tok.s, tok.e, urlAllowlist(autolinkTarget(markdown, tok, baseUrl))
+          ? mergeStyle(currentStyle, { color: documentColor(options, 'accent'), underline: true }) : currentStyle);
         break;
 
       case 'footnoteRef':
@@ -2377,8 +2400,7 @@ class PdfBlockRenderer {
 
         case 'listOpen':
           this.closeParagraph();
-          this.listStack.push({ kind: ev.kind, counter: ev.start ?? 1 });
-          this.indent += INDENT;
+          this.openList(ev);
           break;
 
         case 'listItem':
@@ -2388,8 +2410,7 @@ class PdfBlockRenderer {
 
         case 'listClose':
           this.closeParagraph();
-          this.listStack.pop();
-          this.indent = Math.max(0, this.indent - INDENT);
+          this.indent -= this.listStack.pop()!.indent;
           this.addVerticalSpace(this.baseFontSize * 0.2);
           break;
 
@@ -2419,7 +2440,7 @@ class PdfBlockRenderer {
 
         case 'codeText':
           if (this.inCode) {
-            this.codeBuffer?.push({ s: ev.s, e: ev.e });
+            this.codeBuffer?.push(ev);
           }
           break;
 
@@ -2529,8 +2550,7 @@ class PdfBlockRenderer {
 
         case 'listOpen':
           this.closeParagraph();
-          this.listStack.push({ kind: ev.kind, counter: ev.start ?? 1 });
-          this.indent += INDENT;
+          this.openList(ev);
           break;
 
         case 'listItem':
@@ -2540,8 +2560,7 @@ class PdfBlockRenderer {
 
         case 'listClose':
           this.closeParagraph();
-          this.listStack.pop();
-          this.indent = Math.max(0, this.indent - INDENT);
+          this.indent -= this.listStack.pop()!.indent;
           this.addVerticalSpace(this.baseFontSize * 0.2);
           break;
 
@@ -2572,7 +2591,7 @@ class PdfBlockRenderer {
 
         case 'codeText':
           if (this.inCode) {
-            this.codeBuffer?.push({ s: ev.s, e: ev.e });
+            this.codeBuffer?.push(ev);
           }
           break;
 
@@ -2916,9 +2935,10 @@ class PdfBlockRenderer {
   private createLine(
     lineHeight = this.baseFontSize * this.lineHeightMultiplier,
     continuationIndent = 0,
+    offset = 0,
   ): PdfLineComposer {
-    const x = this.contentLeft + this.indent;
-    const width = Math.max(80, this.contentWidth - this.indent);
+    const x = this.contentLeft + this.indent + offset;
+    const width = Math.max(80, this.contentWidth - this.indent - offset);
     return new PdfLineComposer(this, x, width, lineHeight, continuationIndent);
   }
 
@@ -3394,80 +3414,51 @@ class PdfBlockRenderer {
     return palette[optionKey];
   }
 
-  private renderListItem(
-    markdown: Uint8Array,
-    ev: { s: number; e: number; task?: boolean; checked?: boolean },
-  ): void {
+  private openList(ev: Extract<BlockEvent, { type: 'listOpen' }>): void {
+    const start = ev.start ?? 1;
+    const label = TE.encode(ev.kind === 'ol' ? start + '. ' : '[x] ');
+    const indent = Math.max(INDENT, measureTextSpan(label, 0, label.length, this.style({ font: 'bold' })));
+    this.listStack.push({ kind: ev.kind, counter: start, loose: !!ev.loose, indent });
+    this.indent += indent;
+  }
+
+  private beginListItem(ev: { task?: boolean; checked?: boolean }): PdfLineComposer {
     const top = this.listStack[this.listStack.length - 1];
-    let marker: string;
-    if (ev.task) {
-      marker = ev.checked ? '[x] ' : '[ ] ';
-      if (top?.kind === 'ol') top.counter += 1;
-    } else if (top?.kind === 'ol') {
-      marker = `${top.counter}. `;
-      top.counter += 1;
-    } else {
-      marker = '• ';
-    }
-    const markerStyle = this.style({ font: 'bold', color: this.colors.accent });
-    const markerBytes = TE.encode(marker);
-    const markerWidth = measureTextSpan(markerBytes, 0, markerBytes.length, markerStyle);
-    const line = this.createLine(this.baseFontSize * this.lineHeightMultiplier, markerWidth);
-    line.addGenerated(marker, markerStyle);
-    renderInlineRange(
-      markdown,
-      ev.s,
-      ev.e,
-      line,
-      this.style(),
-      this.options,
-      this.urlAllowlist,
-      this.baseUrl,
-      (token, targetLine, style) => this.renderInlineImageSync(markdown, token, targetLine, style),
-    );
+    const number = top.kind === 'ol' ? top.counter++ : 0;
+    const marker = ev.task ? (ev.checked ? '[x] ' : '[ ] ') : top.kind === 'ol' ? number + '. ' : '• ';
+    const style = this.style({ font: 'bold', color: this.colors.accent });
+    const bytes = TE.encode(marker);
+    const width = measureTextSpan(bytes, 0, bytes.length, style);
+    // Hang the marker in the gutter. Wrapped lines and subsequent paragraphs
+    // both begin at the same text column, independent of the marker's width.
+    if (width > top.indent) { this.indent += width - top.indent; top.indent = width; }
+    const line = this.createLine(this.baseFontSize * this.lineHeightMultiplier, width, -width);
+    line.addTextSpan(bytes, 0, bytes.length, style, true);
+    return line;
+  }
+
+  private renderListItem(markdown: Uint8Array, ev: Extract<BlockEvent, { type: 'listItem' }>): void {
+    const line = this.beginListItem(ev);
+    renderInlineRange(markdown, ev.s, ev.e, line, this.style(), this.options, this.urlAllowlist, this.baseUrl,
+      (token, target, style) => this.renderInlineImageSync(markdown, token, target, style));
     line.flush();
-    this.addVerticalSpace(this.baseFontSize * 0.18);
+    this.addVerticalSpace(this.baseFontSize * (this.listStack.at(-1)?.loose ? 0.5 : 0.18));
   }
 
   private async renderListItemAsync(
-    markdown: Uint8Array,
-    ev: { s: number; e: number; task?: boolean; checked?: boolean },
-    imageRenderer: PdfInlineImageRendererAsync,
+    markdown: Uint8Array, ev: Extract<BlockEvent, { type: 'listItem' }>, imageRenderer: PdfInlineImageRendererAsync,
   ): Promise<void> {
-    const top = this.listStack[this.listStack.length - 1];
-    let marker: string;
-    if (ev.task) {
-      marker = ev.checked ? '[x] ' : '[ ] ';
-      if (top?.kind === 'ol') top.counter += 1;
-    } else if (top?.kind === 'ol') {
-      marker = `${top.counter}. `;
-      top.counter += 1;
-    } else {
-      marker = '• ';
-    }
-    const markerStyle = this.style({ font: 'bold', color: this.colors.accent });
-    const markerBytes = TE.encode(marker);
-    const markerWidth = measureTextSpan(markerBytes, 0, markerBytes.length, markerStyle);
-    const line = this.createLine(this.baseFontSize * this.lineHeightMultiplier, markerWidth);
-    line.addGenerated(marker, markerStyle);
-    await renderInlineRangeAsync(
-      markdown,
-      ev.s,
-      ev.e,
-      line,
-      this.style(),
-      this.options,
-      this.urlAllowlist,
-      this.baseUrl,
-      imageRenderer,
-    );
+    const line = this.beginListItem(ev);
+    await renderInlineRangeAsync(markdown, ev.s, ev.e, line, this.style(), this.options, this.urlAllowlist, this.baseUrl, imageRenderer);
     line.flush();
-    this.addVerticalSpace(this.baseFontSize * 0.18);
+    this.addVerticalSpace(this.baseFontSize * (this.listStack.at(-1)?.loose ? 0.5 : 0.18));
   }
 
   private renderRawLine(markdown: Uint8Array, s: number, e: number): void {
     const line = this.createLine(this.baseFontSize * this.lineHeightMultiplier);
-    line.addTextSpan(markdown, s, e, this.style({ color: this.colors.textSecondary }));
+    const style = this.style({ color: this.colors.textSecondary });
+    if (this.options.allowRawHtml) line.addGenerated(rawVisibleText(markdown, s, e), style);
+    else line.addTextSpan(markdown, s, e, style);
     line.flush();
   }
 
@@ -3946,7 +3937,7 @@ function addInlineMathToPdfLine(
     },
   });
   if (!result.scene) return false;
-  line.addMath(result.scene, style);
+  line.addMath(result.scene);
   return true;
 }
 
@@ -4001,7 +3992,7 @@ function renderInlineRange(
     pendingTextEnd = tok.e;
   };
 
-  for (const tok of inlineTokens(markdown, s, e, { ...inlineParseOptions, inLink: depth > 0 })) {
+  for (const tok of visibleTokens(markdown, inlineTokens(markdown, s, e, { ...inlineParseOptions, inLink: depth > 0 }))) {
     switch (tok.kind) {
       case 'entity': {
         flushText();
@@ -4072,10 +4063,8 @@ function renderInlineRange(
 
       case 'autolink':
         flushText();
-        line.addTextSpan(markdown, tok.s, tok.e, mergeStyle(currentStyle, {
-          color: documentColor(options, 'accent'),
-          underline: true,
-        }));
+        line.addTextSpan(markdown, tok.s, tok.e, urlAllowlist(autolinkTarget(markdown, tok, baseUrl))
+          ? mergeStyle(currentStyle, { color: documentColor(options, 'accent'), underline: true }) : currentStyle);
         break;
 
       case 'footnoteRef':
@@ -4172,7 +4161,7 @@ async function renderInlineRangeAsync(
     pendingTextEnd = tok.e;
   };
 
-  for (const tok of inlineTokens(markdown, s, e, { ...inlineParseOptions, inLink: depth > 0 })) {
+  for (const tok of visibleTokens(markdown, inlineTokens(markdown, s, e, { ...inlineParseOptions, inLink: depth > 0 }))) {
     switch (tok.kind) {
       case 'entity': {
         flushText();
@@ -4243,10 +4232,8 @@ async function renderInlineRangeAsync(
 
       case 'autolink':
         flushText();
-        line.addTextSpan(markdown, tok.s, tok.e, mergeStyle(currentStyle, {
-          color: documentColor(options, 'accent'),
-          underline: true,
-        }));
+        line.addTextSpan(markdown, tok.s, tok.e, urlAllowlist(autolinkTarget(markdown, tok, baseUrl))
+          ? mergeStyle(currentStyle, { color: documentColor(options, 'accent'), underline: true }) : currentStyle);
         break;
 
       case 'footnoteRef':

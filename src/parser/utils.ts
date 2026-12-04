@@ -2,24 +2,13 @@
  * Byte-level utility functions for parsing
  */
 
-import type { FenceInfo, FenceMeta, ListMarker, UrlScan } from './types';
+import type { FenceInfo, FenceMeta, ListMarker } from './types';
 import { TD } from './constants';
 import { markdownString } from './markdown-strings';
 
 export const isSpace = (c: number): boolean => c === 0x20 || c === 0x09;
 
 export const isDigit = (c: number): boolean => c >= 0x30 && c <= 0x39;
-
-export const isUrlChar = (c: number): boolean =>
-  !(
-    c <= 0x20 ||
-    c === 0x3c || // <
-    c === 0x3e || // >
-    c === 0x5d || // ]
-    c === 0x29 || // )
-    c === 0x22 || // "
-    c === 0x27    // '
-  );
 
 export function skipSpaces(u8: Uint8Array, s: number, e: number): number {
   while (s < e && isSpace(u8[s])) s++;
@@ -243,7 +232,7 @@ export function parseListMarker(
   ) {
     const afterStart = contentStartAfterListMarker(u8, i + 1, e);
     if (afterStart !== null) {
-      return { type: 'ul', indent, afterStart, afterEnd: e };
+      return { type: 'ul', indent, markerEnd: i + 1, afterStart, afterEnd: e };
     }
   }
   
@@ -265,7 +254,7 @@ export function parseListMarker(
     ) {
       const afterStart = contentStartAfterListMarker(u8, j + 1, e);
       if (afterStart !== null) {
-        return { type: 'ol', indent, afterStart, afterEnd: e, start };
+        return { type: 'ol', indent, markerEnd: j + 1, afterStart, afterEnd: e, start };
       }
     }
   }
@@ -291,52 +280,6 @@ export function findBracket(
   }
   
   return -1;
-}
-
-export function matchHttp(u8: Uint8Array, i: number, e: number): boolean {
-  if (
-    i + 7 < e &&
-    u8[i] === 0x68 &&     // h
-    u8[i + 1] === 0x74 && // t
-    u8[i + 2] === 0x74 && // t
-    u8[i + 3] === 0x70    // p
-  ) {
-    let j = i + 4;
-    if (j < e && u8[j] === 0x73) j++; // optional 's'
-    return (
-      j + 2 < e &&
-      u8[j] === 0x3a &&     // :
-      u8[j + 1] === 0x2f && // /
-      u8[j + 2] === 0x2f    // /
-    );
-  }
-  return false;
-}
-
-export function matchWww(u8: Uint8Array, i: number, e: number): boolean {
-  return (
-    i + 3 < e &&
-    u8[i] === 0x77 &&     // w
-    u8[i + 1] === 0x77 && // w
-    u8[i + 2] === 0x77 && // w
-    u8[i + 3] === 0x2e    // .
-  );
-}
-
-export function scanUrl(u8: Uint8Array, i: number, e: number): UrlScan {
-  let j = i;
-  
-  if (u8[i] === 0x77) {
-    // www.
-    while (j < e && isUrlChar(u8[j])) j++;
-  } else {
-    // http:// or https://
-    const offset = u8[i + 4] === 0x73 ? 8 : 7; // https:// or http://
-    j = i + offset;
-    while (j < e && isUrlChar(u8[j])) j++;
-  }
-  
-  return { hrefStart: i, hrefEnd: j };
 }
 
 /**

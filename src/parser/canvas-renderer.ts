@@ -2,6 +2,8 @@
  * Canvas renderer - renders Markdown to HTML5 Canvas
  */
 
+import { autolinkTarget } from './autolinks';
+import { rawTokens, rawVisibleText, visibleTokens } from './raw-block';
 import { markdownDocument } from './paragraphs';
 import type { ReferenceLookup } from './references';
 import { codeSpanBytes, inlineTokens, labelText } from './inline-parser';
@@ -91,7 +93,7 @@ type RawHtmlTag = {
 };
 
 type RawHtmlTableCell = {
-  html: string;
+  htmlBytes: Uint8Array;
   plainText: string;
   align: 'left' | 'center' | 'right';
   rowSpan: number;
@@ -119,33 +121,6 @@ type RawHtmlTableModel = {
 
 const RAW_HTML_TABLE_START_RE = /<\s*table\b/i;
 const RAW_HTML_TABLE_END_RE = /<\s*\/\s*table\s*>/i;
-const RAW_HTML_TABLE_ROW_RE = /<tr\b[^>]*>([\s\S]*?)<\/tr>/gi;
-const RAW_HTML_TABLE_CELL_RE = /<(th|td)\b([^>]*)>([\s\S]*?)<\/\1>/gi;
-
-function decodeHtmlEntities(text: string): string {
-  const toCodePoint = (value: number, fallback: string): string => {
-    if (!Number.isInteger(value) || value < 0 || value > 0x10ffff) return fallback;
-    return String.fromCodePoint(value);
-  };
-
-  return text.replaceAll(/&(#x[0-9a-fA-F]+|#\d+|amp|lt|gt|quot|apos);/g, (m, body: string) => {
-    const lower = body.toLowerCase();
-    if (lower === 'amp') return '&';
-    if (lower === 'lt') return '<';
-    if (lower === 'gt') return '>';
-    if (lower === 'quot') return '"';
-    if (lower === 'apos') return "'";
-    if (lower.startsWith('#x')) {
-      const cp = Number.parseInt(lower.slice(2), 16);
-      return toCodePoint(cp, m);
-    }
-    if (lower.startsWith('#')) {
-      const cp = Number.parseInt(lower.slice(1), 10);
-      return toCodePoint(cp, m);
-    }
-    return m;
-  });
-}
 
 function parseRawHtmlTag(rawTag: string): RawHtmlTag | null {
   const tag = rawTag.trim();
@@ -185,18 +160,6 @@ function parseRawHtmlTag(rawTag: string): RawHtmlTag | null {
   return { name, closing, selfClosing, attrs };
 }
 
-function parseRawHtmlAttrs(attrText: string): Map<string, string> {
-  const attrs = new Map<string, string>();
-  RAW_HTML_ATTR_RE.lastIndex = 0;
-  for (const match of attrText.matchAll(RAW_HTML_ATTR_RE)) {
-    const attrName = match[1]?.toLowerCase();
-    if (!attrName) continue;
-    const value = match[2] ?? match[3] ?? match[4] ?? '';
-    attrs.set(attrName, value);
-  }
-  return attrs;
-}
-
 function parseSpanAttr(value: string | undefined): number {
   if (!value) return 1;
   const parsed = Number.parseInt(value, 10);
@@ -219,53 +182,44 @@ function parseAlignAttr(attrs: Map<string, string>, isHeader: boolean): 'left' |
   return isHeader ? 'center' : 'left';
 }
 
-function sanitizeRawHtmlTableCellHtml(rawHtml: string): string {
-  return rawHtml
-    .replaceAll(/<script\b[\s\S]*?<\/script>/gi, '')
-    .replaceAll(/<style\b[\s\S]*?<\/style>/gi, '')
-    .trim();
-}
-
-function htmlToPlainText(html: string): string {
-  const withoutTags = html.replaceAll(/<[^>]*>/g, ' ');
-  const decoded = decodeHtmlEntities(withoutTags);
-  return decoded.replaceAll(/\s+/g, ' ').trim();
-}
-
 function parseRawHtmlTableModel(rawLines: string[]): RawHtmlTableModel | null {
   if (rawLines.length === 0) return null;
 
-  const tableHtml = rawLines.join('\n');
-  const parsedRows: RawHtmlTableCell[][] = [];
   const encoder = new TextEncoder();
-
-  RAW_HTML_TABLE_ROW_RE.lastIndex = 0;
-  for (const rowMatch of tableHtml.matchAll(RAW_HTML_TABLE_ROW_RE)) {
-    const rowHtml = rowMatch[1];
-    const parsedCells: RawHtmlTableCell[] = [];
-
-    RAW_HTML_TABLE_CELL_RE.lastIndex = 0;
-    for (const cellMatch of rowHtml.matchAll(RAW_HTML_TABLE_CELL_RE)) {
-      const tag = cellMatch[1].toLowerCase();
-      const attrs = parseRawHtmlAttrs(cellMatch[2] ?? '');
-      const sanitizedHtml = sanitizeRawHtmlTableCellHtml(cellMatch[3] ?? '');
-      const isHeader = tag === 'th';
-
-      parsedCells.push({
-        html: sanitizedHtml,
-        plainText: htmlToPlainText(sanitizedHtml),
-        align: parseAlignAttr(attrs, isHeader),
-        rowSpan: parseSpanAttr(attrs.get('rowspan')),
-        colSpan: parseSpanAttr(attrs.get('colspan')),
-        isHeader,
-      });
+  const source = encoder.encode(rawLines.join('\n'));
+  const parsedRows: RawHtmlTableCell[][] = [];
+  let row: RawHtmlTableCell[] | undefined;
+  let cell: { tag: RawHtmlTag; start: number } | undefined;
+  let inTable = false, complete = false;
+  for (const tok of visibleTokens(source, rawTokens(source, 0, source.length))) {
+    if (tok.kind !== 'rawHtml') {
+      // Text outside cells (a caption, a prefix or a following paragraph)
+      // must not silently disappear in the specialized table painter.
+      if (!cell && (tok.kind === 'entity' ? tok.value.trim() :
+          tok.kind === 'text' && TD.decode(source.subarray(tok.s, tok.e)).trim())) return null;
+      continue;
     }
-
-    if (parsedCells.length > 0) {
-      parsedRows.push(parsedCells);
-    }
+    const tag = parseRawHtmlTag(TD.decode(source.subarray(tok.s, tok.e)));
+    if (!tag) continue;
+    if (tag.name === 'table') {
+      if (tag.closing) { if (!inTable || row) return null; complete = true; inTable = false; }
+      else { if (inTable || complete) return null; inTable = true; }
+    } else if (tag.name === 'tr') {
+      if (!inTable || !!row !== tag.closing || cell) return null;
+      if (tag.closing) { if (row!.length) parsedRows.push(row!); row = undefined; }
+      else row = [];
+    } else if (tag.name === 'th' || tag.name === 'td') {
+      if (!row || !!cell !== tag.closing) return null;
+      if (!tag.closing) { cell = { tag, start: tok.e }; continue; }
+      if (!cell || tag.name !== cell.tag.name) return null;
+      const isHeader = tag.name === 'th', attrs = cell.tag.attrs;
+      const htmlBytes = source.subarray(cell.start, tok.s);
+      row.push({ htmlBytes, plainText: rawVisibleText(source, cell.start, tok.s).trim(), align: parseAlignAttr(attrs, isHeader),
+        rowSpan: parseSpanAttr(attrs.get('rowspan')), colSpan: parseSpanAttr(attrs.get('colspan')), isHeader });
+      cell = undefined;
+    } else if (!cell && (tag.name === 'img' || tag.name === 'br')) return null;
   }
-
+  if (!complete) return null;
   if (parsedRows.length === 0) return null;
 
   const occupied: boolean[][] = [];
@@ -282,7 +236,6 @@ function parseRawHtmlTableModel(rawLines: string[]): RawHtmlTableModel | null {
 
       const rowSpan = Math.max(1, cell.rowSpan);
       const colSpan = Math.max(1, cell.colSpan);
-      const htmlBytes = encoder.encode(cell.html);
 
       placements.push({
         row,
@@ -291,7 +244,7 @@ function parseRawHtmlTableModel(rawLines: string[]): RawHtmlTableModel | null {
         colSpan,
         align: cell.align,
         isHeader: cell.isHeader,
-        htmlBytes,
+        htmlBytes: cell.htmlBytes,
         plainText: cell.plainText,
       });
 
@@ -368,8 +321,7 @@ function renderRawHtmlTableCellContent(
     urlAllowlist,
     baseUrl,
     true,
-    true,
-    false,
+    false, undefined, true,
   );
 
   ctx.restore();
@@ -766,6 +718,8 @@ function renderCellContent(
   color: string,
   mathOptions: false | MathRenderOptions | undefined = {},
   references?: ReferenceLookup,
+  allowlist = defaultUrlAllowlist,
+  baseUrl?: string,
 ): void {
   ctx.save();
   ctx.beginPath();
@@ -871,7 +825,8 @@ function renderCellContent(
         ctx.font = font;
         const prevStyle = ctx.fillStyle as string | CanvasGradient | CanvasPattern;
         const themeColors = getThemeColors();
-        ctx.fillStyle = themeColors.link;
+        const href = resolveUrlRelativeToBase(markdownUrl(tok.targetSource ?? u8, tok.hrefS, tok.hrefE), baseUrl);
+        ctx.fillStyle = allowlist(href) ? themeColors.link : color;
         ctx.fillText(text, currentX, y);
         currentX += measureWidth(ctx, text, font);
         ctx.fillStyle = prevStyle;
@@ -883,7 +838,7 @@ function renderCellContent(
         ctx.font = font;
         const prevStyle = ctx.fillStyle as string | CanvasGradient | CanvasPattern;
         const themeColors = getThemeColors();
-        ctx.fillStyle = themeColors.link;
+        ctx.fillStyle = allowlist(autolinkTarget(u8, tok, baseUrl)) ? themeColors.link : color;
         ctx.fillText(text, currentX, y);
         currentX += measureWidth(ctx, text, font);
         ctx.fillStyle = prevStyle;
@@ -1198,9 +1153,9 @@ function drawInline(
   urlAllowlist?: (url: string) => boolean,
   baseUrl?: string,
   allowRawHtml: boolean = false,
-  decodeEntities: boolean = false,
   mathOptions: false | MathRenderOptions | undefined = {},
   references?: ReferenceLookup,
+  rawBlock = false,
 ): DrawResult {
   const allowlist = urlAllowlist ?? defaultUrlAllowlist;
   let currentX = x;
@@ -1226,6 +1181,7 @@ function drawInline(
 
   const flushLine = (): void => {
     if (line.length === 0) return;
+    const resumeStyle = currentStyle;
     let lineX = x;
     const baseLineSize = line.reduce(
       (size, item) => Math.max(size, item.style.size || FONT_SIZE.base),
@@ -1369,6 +1325,8 @@ function drawInline(
     line.length = 0;
     currentY += resolvedLineHeight;
     currentX = x;
+    currentStyle = resumeStyle;
+    updateCtx();
   };
 
   const pushStyle = (newStyle: Partial<TextStyle>): void => {
@@ -1519,6 +1477,8 @@ function drawInline(
         high = mid - 1;
       }
     }
+    // Never hand half a surrogate pair to a separate fillText call.
+    if (low > start && low < text.length && (text.charCodeAt(low) & 0xfc00) === 0xdc00) low--;
     return low;
   };
 
@@ -1539,6 +1499,7 @@ function drawInline(
         if (isSpacePart) {
           if (line.length) flushLine();
         } else {
+          if (line.length && partW <= maxWidth) flushLine();
           let pStart = 0;
           while (pStart < part.length) {
             remaining = maxWidth - (currentX - x);
@@ -1552,10 +1513,10 @@ function drawInline(
               if (line.length) {
                 flushLine();
               } else {
-                const char = part[pStart];
+                const char = GRAPHEME_SEGMENTER?.segment(part).containing(pStart)?.segment ?? String.fromCodePoint(part.codePointAt(pStart)!);
                 line.push({ text: char, style: { ...currentStyle } });
                 currentX += measureWidth(ctx, char, font);
-                pStart++;
+                pStart += char.length;
               }
             }
           }
@@ -1592,7 +1553,7 @@ function drawInline(
   const RECURSION_LIMIT = 8;
 
   const processRange = (rangeStart: number, rangeEnd: number, depth: number): void => {
-    for (const tok of inlineTokens(u8, rangeStart, rangeEnd, { ...inlineParseOptions, inLink: depth > 0 })) {
+    for (const tok of visibleTokens(u8, inlineTokens(u8, rangeStart, rangeEnd, { ...inlineParseOptions, inLink: depth > 0 }))) {
       processToken(tok, depth);
     }
   };
@@ -1608,7 +1569,7 @@ function drawInline(
         break;
       case 'text': {
         const text = TD.decode(u8.subarray(tok.s, tok.e));
-        addText(decodeEntities ? decodeHtmlEntities(text) : text);
+        addText(text);
         break;
       }
 
@@ -1661,17 +1622,28 @@ function drawInline(
         break;
       }
 
-      case 'autolink':
-        pushStyle({ link: true, color: themeColors.link, underline: true });
+      case 'autolink': {
+        const allowed = allowlist(autolinkTarget(u8, tok, baseUrl));
+        if (allowed) pushStyle({ link: true, color: themeColors.link, underline: true });
         addText(TD.decode(u8.subarray(tok.s, tok.e)));
-        popStyle();
+        if (allowed) popStyle();
         break;
+      }
 
       case 'rawHtml': {
         if (!allowRawHtml) break;
         const rawTag = parseRawHtmlTag(TD.decode(u8.subarray(tok.s, tok.e)));
         if (!rawTag) break;
         const tagName = rawTag.name;
+        if (rawBlock && (tagName === 'tr' || tagName === 'table' || tagName === 'p' || tagName === 'div' ||
+            tagName === 'li' || tagName === 'blockquote')) {
+          if (line.length) flushLine();
+          break;
+        }
+        if (rawBlock && rawTag.closing && (tagName === 'td' || tagName === 'th')) {
+          if (line.length) addText(' ');
+          break;
+        }
 
         const styleTag = (
           tagName === 'strong' || tagName === 'b' ? 'strong' :
@@ -1782,7 +1754,10 @@ function drawInline(
     }
   };
 
-  processRange(s, e, 0);
+  if (rawBlock) {
+    if (!allowRawHtml) addText(TD.decode(u8.subarray(s, e)));
+    else for (const tok of visibleTokens(u8, rawTokens(u8, s, e))) processToken(tok, 0);
+  } else processRange(s, e, 0);
 
   if (line.length) flushLine();
   return { x: currentX, y: currentY };
@@ -1919,8 +1894,7 @@ function renderCanvas(
   let codeLang: string | undefined = undefined;
   const codeBlocks: { x: number; y: number; width: number; height: number }[] = [];
   const blockquotes: { x: number; y: number; width: number; height: number }[] = [];
-  let inBlockquote = false;
-  let blockquoteY = 0;
+  const quoteStarts: number[] = [];
   let tableColWidths: number[] = [];
   let tableAlignments: Array<'left' | 'center' | 'right'> = [];
   const infoBlocks: { x: number; y: number; width: number; height: number; type: string }[] = [];
@@ -1935,14 +1909,6 @@ function renderCanvas(
   const closePara = (): void => {
     if (paraOpen) {
       paraOpen = false;
-      y += (FONT_SIZE.base * LINE_HEIGHT_MULTIPLIER) / 2;
-    }
-  };
-
-  const closeListsAll = (): void => {
-    while (listStack.length) {
-      listStack.pop();
-      indent -= INDENT;
       y += (FONT_SIZE.base * LINE_HEIGHT_MULTIPLIER) / 2;
     }
   };
@@ -1991,8 +1957,8 @@ function renderCanvas(
         urlAllowlist,
         baseUrl,
         parserOptions.allowRawHtml === true,
-        true,
         parserOptions.math,
+        undefined, true,
       );
       if (rawRes.y > y) {
         y = rawRes.y;
@@ -2015,20 +1981,16 @@ function renderCanvas(
     switch (ev.type) {
       case 'bqOpen':
         closePara();
-        closeListsAll();
-        if (!isMeasure && !inBlockquote) {
-          blockquoteY = y;
-          inBlockquote = true;
-        }
+        quoteStarts.push(y);
         indent += INDENT;
         y += FONT_SIZE.base * LINE_HEIGHT_MULTIPLIER * 1.2;
         break;
 
-      case 'bqClose':
+      case 'bqClose': {
         closePara();
-        closeListsAll();
         y += FONT_SIZE.base * LINE_HEIGHT_MULTIPLIER * 1.0;
-        if (!isMeasure && inBlockquote) {
+        const blockquoteY = quoteStarts.pop()!;
+        if (!isMeasure) {
           const bqPadding = 10;
           blockquotes.push({
             x: contentLeft + indent - INDENT - bqPadding,
@@ -2036,15 +1998,14 @@ function renderCanvas(
             width: maxWidth - (indent - INDENT) + bqPadding * 2,
             height: y - blockquoteY,
           });
-          inBlockquote = false;
         }
         indent -= INDENT;
         y += FONT_SIZE.base * LINE_HEIGHT_MULTIPLIER * 1.2;
         break;
+      }
 
       case 'hr':
         closePara();
-        closeListsAll();
         y += FONT_SIZE.base * LINE_HEIGHT_MULTIPLIER;
         if (!isMeasure) {
           ctx.strokeStyle = themeColors.hr;
@@ -2063,7 +2024,6 @@ function renderCanvas(
 
       case 'heading': {
         closePara();
-        closeListsAll();
         const level = ev.level - 1;
         const hSize = FONT_SIZE.heading[level];
         y += hSize * LINE_HEIGHT_MULTIPLIER * 0.5;
@@ -2081,7 +2041,6 @@ function renderCanvas(
           urlAllowlist,
           baseUrl,
           parserOptions.allowRawHtml === true,
-          true,
           parserOptions.math,
           doc.lookup,
         );
@@ -2100,29 +2059,27 @@ function renderCanvas(
         break;
       }
 
-      case 'listOpen':
+      case 'listOpen': {
         closePara();
-        listStack.push({ kind: ev.kind, counter: ev.start ?? 1 });
-        indent += INDENT;
+        const frame = { kind: ev.kind, counter: ev.start ?? 1, loose: !!ev.loose, indent: INDENT };
+        listStack.push(frame);
         if (ev.kind === 'ol') {
           const font = getFontString(true, false, FONT_SIZE.base, false);
           ctx.font = font;
-          orderedMarkerWidths[listStack.length - 1] = measureWidth(
-            ctx,
-            `${ev.start ?? 1}.`,
-            font,
-          );
+          const width = measureWidth(ctx, `${frame.counter}.`, font);
+          orderedMarkerWidths[listStack.length - 1] = width;
+          frame.indent = Math.max(INDENT, width + MARKER_GAP);
         }
+        indent += frame.indent;
         break;
+      }
 
       case 'listItem': {
         closePara();
         const baseSize = FONT_SIZE.base;
         const level = listStack.length - 1;
-        const bqOffset = inBlockquote ? 20 : 0;
+        const bqOffset = quoteStarts.length ? 20 : 0;
         const infoOffset = inInfo ? 24 : 0;
-        const textStart = contentLeft + indent + bqOffset + infoOffset;
-
         const top = listStack[listStack.length - 1];
         const isOrdered = !!(top && top.kind === 'ol');
         let markerText = '';
@@ -2134,6 +2091,10 @@ function renderCanvas(
             const measured = measureWidth(ctx, markerText, font);
             const currentMax = orderedMarkerWidths[level] || 0;
             if (measured > currentMax) orderedMarkerWidths[level] = measured;
+            if (measured + MARKER_GAP > top.indent) {
+              indent += measured + MARKER_GAP - top.indent;
+              top.indent = measured + MARKER_GAP;
+            }
           }
           top.counter += 1;
         }
@@ -2144,7 +2105,8 @@ function renderCanvas(
           : isOrdered
             ? orderedMarkerWidths[level] || (markerText ? measureWidth(ctx, markerText, ctx.font) : BULLET_RADIUS * 2)
             : BULLET_RADIUS * 2;
-        const availableWidth = maxWidth - (textStart - contentLeft) - infoOffset;
+        const textStart = contentLeft + indent + bqOffset + infoOffset;
+        const availableWidth = maxWidth - (textStart - contentLeft);
 
         if (!isMeasure) {
           ctx.fillStyle = themeColors.listMarker;
@@ -2198,11 +2160,10 @@ function renderCanvas(
           urlAllowlist,
           baseUrl,
           parserOptions.allowRawHtml === true,
-          true,
           parserOptions.math,
           doc.lookup,
         );
-        y = liRes.y + baseSize * 0.8;
+        y = liRes.y + baseSize * (top?.loose ? 1.15 : 0.8);
         break;
       }
 
@@ -2210,7 +2171,7 @@ function renderCanvas(
         closePara();
         while (listStack.length) {
           const top = listStack.pop()!;
-          indent -= INDENT;
+          indent -= top.indent;
           orderedMarkerWidths.length = listStack.length;
           if (top.kind === ev.kind) break;
         }
@@ -2222,14 +2183,13 @@ function renderCanvas(
       case 'paraLine': {
         const baseSize = FONT_SIZE.base;
         ctx.font = baseSize + 'px ' + FONT_STACK;
-        const bqOffset = inBlockquote ? 20 : 0;
+        const bqOffset = quoteStarts.length ? 20 : 0;
         const infoOffset = inInfo ? 24 : 0;
         const textStart = contentLeft + indent + bqOffset + infoOffset;
 
         if (!paraOpen) {
-          closeListsAll();
           paraOpen = true;
-          y += baseSize * LINE_HEIGHT_MULTIPLIER * (inBlockquote ? 0.25 : 0.3);
+          y += baseSize * LINE_HEIGHT_MULTIPLIER * (quoteStarts.length ? 0.25 : 0.3);
         }
 
         const pRes = drawInline(
@@ -2241,12 +2201,11 @@ function renderCanvas(
           y,
           maxWidth - indent - bqOffset - infoOffset,
           isMeasure,
-          { size: baseSize, color: inBlockquote ? themeColors.textSecondary : themeColors.text, italic: inBlockquote },
+          { size: baseSize, color: quoteStarts.length ? themeColors.textSecondary : themeColors.text, italic: !!quoteStarts.length },
           opts.onImageLoad,
           urlAllowlist,
           baseUrl,
           parserOptions.allowRawHtml === true,
-          false,
           parserOptions.math,
           doc.lookup,
         );
@@ -2256,7 +2215,7 @@ function renderCanvas(
 
       case 'rawHtmlLine': {
         if (parserOptions.allowRawHtml === true) {
-          const rawLine = TD.decode(u8.subarray(ev.s, ev.e));
+          const rawLine = TD.decode((ev.input ?? u8).subarray(ev.s, ev.e));
           const opensTable = RAW_HTML_TABLE_START_RE.test(rawLine);
           const closesTable = RAW_HTML_TABLE_END_RE.test(rawLine);
 
@@ -2270,7 +2229,6 @@ function renderCanvas(
 
           if (opensTable) {
             closePara();
-            closeListsAll();
             pendingRawHtmlTableLines = [rawLine];
             if (closesTable) {
               flushPendingRawHtmlTable();
@@ -2280,12 +2238,11 @@ function renderCanvas(
         }
 
         closePara();
-        closeListsAll();
         const baseSize = FONT_SIZE.base;
         const textStart = contentLeft + indent;
         const beforeY = y;
         const rawRes = drawInline(
-          u8,
+          ev.input ?? u8,
           ev.s,
           ev.e,
           ctx,
@@ -2298,8 +2255,8 @@ function renderCanvas(
           urlAllowlist,
           baseUrl,
           parserOptions.allowRawHtml === true,
-          true,
           parserOptions.math,
+          undefined, true,
         );
         if (rawRes.y > beforeY) {
           y = rawRes.y;
@@ -2309,7 +2266,6 @@ function renderCanvas(
 
       case 'codeOpen':
         closePara();
-        closeListsAll();
         inCode = true;
         codeBuffer = [];
         codeLang = ev.info?.lang ?? ev.info?.rawLang;
@@ -2321,7 +2277,7 @@ function renderCanvas(
 
       case 'codeText':
         if (inCode && codeBuffer) {
-          codeBuffer.push({ s: ev.s, e: ev.e });
+          codeBuffer.push(ev);
         }
         break;
 
@@ -2463,7 +2419,6 @@ function renderCanvas(
 
       case 'tableOpen':
         closePara();
-        closeListsAll();
         pendingTableHeader = null;
         pendingTableRows = [];
         y += FONT_SIZE.base * LINE_HEIGHT_MULTIPLIER;
@@ -2560,7 +2515,7 @@ function renderCanvas(
                 cell.align,
                 themeColors.text,
                 parserOptions.math,
-                doc.lookup,
+                doc.lookup, urlAllowlist, baseUrl,
               );
               
               x += cellWidth;
@@ -2604,7 +2559,7 @@ function renderCanvas(
                   align,
                   themeColors.textSecondary,
                   parserOptions.math,
-                  doc.lookup,
+                  doc.lookup, urlAllowlist, baseUrl,
                 );
               }
               
@@ -2625,7 +2580,6 @@ function renderCanvas(
 
       case 'infoOpen':
         closePara();
-        closeListsAll();
         inInfo = true;
         infoY = y;
         infoType = ev.infoType;
@@ -2661,7 +2615,6 @@ function renderCanvas(
   }
 
   closePara();
-  closeListsAll();
 
   if (inCode && !isMeasure) {
     codeBlocks.push({
@@ -2673,14 +2626,6 @@ function renderCanvas(
     y += 10;
   }
 
-  if (inBlockquote && !isMeasure) {
-    blockquotes.push({
-      x: contentLeft + indent - INDENT - 5,
-      y: blockquoteY,
-      width: maxWidth - (indent - INDENT) + 10,
-      height: y - blockquoteY,
-    });
-  }
 
   // Draw collected backgrounds after content
   if (!isMeasure) {

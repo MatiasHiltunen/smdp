@@ -311,7 +311,7 @@ The core pipeline is built around byte ranges rather than strings. The process i
 
 1. **Line segmentation**: `lineSpans` walks the Uint8Array, recording start/end offsets for each line. No copies are made, and the raw array is never converted to strings at this stage.
 2. **Block parsing**: `blocks` iterates through the line spans once, emitting events such as `heading`, `listOpen`, `listItem`, `codeOpen`, etc. Indentation, fences, and info blocks are resolved here. Nested structures (lists-in-lists, blockquotes) are tracked via a small stack structure. Experimental delimiter-only math performs a bounded closing-delimiter lookahead so malformed math cannot consume the rest of the document.
-3. **Inline parsing**: `markdownDocument` groups logical paragraphs, headings and list items, so `inlineTokens` can match formatting across line endings. An unresolved label can trigger one lazy scan for forward definitions. It doesn't build a document tree.
+3. **Logical blocks and inlines**: `markdownDocument` groups paragraph, heading, list-item and raw-HTML spans. For lists, a single forward lookahead stream resolves tight/loose layout without buffering all child blocks. Inline tokens handle formatting across lines and GFM bare links; raw blocks retain literal Markdown. An unresolved label can trigger one lazy scan for forward definitions. No document tree is built.
 4. **Rendering**: HTML, Canvas, and PDF consume the block/inline event stream without building an intermediate document tree. The HTML renderer writes directly into an arena-like buffer (see `arena.ts`), while Canvas and PDF emit drawing operations from the same source ranges.
 
 Important details:
