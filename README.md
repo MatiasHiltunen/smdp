@@ -29,11 +29,11 @@ The intent of this repository is not to compete with broad Markdown frameworks b
 
 ## Capabilities
 
-1. Single-pass parsing implemented with byte spans rather than string slicing.
+1. Streaming byte-span parsing without a document AST; forward references may trigger one lazy definition-index pass.
 2. No regular expressions in the core parser; all matching is done with explicit scans.
 3. Three renderers: escaped HTML, Canvas, and searchable text/vector PDF.
 4. Arena-style byte buffer to reduce allocations while building output.
-5. Test coverage that includes golden tests, property-based fuzzing, and targeted benchmarks.
+5. [Markdown conformance framework](docs/markdown-conformance.md) with 1,329 official examples, renderer checks, golden tests and targeted benchmarks.
 6. GitHub Flavored Markdown coverage for tables, task items, and strikethrough.
 7. URL allowlisting and HTML escaping enabled by default.
 8. ESM exports suitable for browser bundlers and server-side usage.
@@ -41,20 +41,21 @@ The intent of this repository is not to compete with broad Markdown frameworks b
 
 ## Supported Markdown Features
 
-- **Headings**: ATX H1-H6 (`# Heading`) with optional closing hashes, plus single-line Setext H1/H2 underlines
+- **Headings**: ATX H1-H6 (`# Heading`) with optional closing hashes, plus single- and multiline Setext H1/H2 headings
 - **Blockquotes**: `> Quote`
 - **Lists**:
   - Unordered: `- Item` or `* Item` or `+ Item`
   - Ordered: `1. Item` or `1) Item`, including non-1 start numbers
   - **Task Lists**: `- [ ] Unchecked` or `- [x] Checked`
 - **Horizontal Rules**: `---`, `***`, or `___`, with optional spaces between markers
-- **Code Blocks**: Fenced with ```` ``` ```` or `~~~`
+- **Code Blocks**: Fenced with ```` ``` ```` or `~~~`, or indented by four columns
 - **Inline Code**: `` `code` ``
 - **Emphasis**: `*italic*` or `_italic_`
 - **Strong**: `**bold**` or `__bold__`
 - **Strikethrough**: `~~struck~~`
-- **Links**: `[text](url)`
-- **Images**: `![alt](src)`
+- **Links**: Inline destinations with optional titles, plus full, collapsed and shortcut reference links with forward definitions
+- **Images**: Inline or reference-style destinations with plain-text descriptions derived from the label
+- **Character references**: Named HTML and numeric references, except in literal code
 - **Autolinks**: Automatic linking of `http://`, `https://`, and `www.` URLs, plus angle-bracket URI and email forms
 - **Backslash Escapes**: ASCII punctuation can be escaped to render literally
 - **Hard Line Breaks**: two trailing spaces or a trailing backslash
@@ -294,6 +295,7 @@ The parser is split into logical modules:
 - **`line-parser.ts`**: Line span generator for input splitting
 - **`inline-parser.ts`**: Inline token generator (emphasis, code, links, etc.)
 - **`block-parser.ts`**: Block-level structure parser (headings, lists, code blocks, etc.)
+- **`paragraphs.ts`**: Logical inline blocks and document-local reference resolution, shared by every renderer
 - **`html-renderer.ts`**: HTML output renderer
 - **`canvas-renderer.ts`**: Canvas output renderer
 - **`pdf-renderer.ts`**: Native text/vector PDF renderer with document-style options
@@ -309,7 +311,7 @@ The core pipeline is built around byte ranges rather than strings. The process i
 
 1. **Line segmentation**: `lineSpans` walks the Uint8Array, recording start/end offsets for each line. No copies are made, and the raw array is never converted to strings at this stage.
 2. **Block parsing**: `blocks` iterates through the line spans once, emitting events such as `heading`, `listOpen`, `listItem`, `codeOpen`, etc. Indentation, fences, and info blocks are resolved here. Nested structures (lists-in-lists, blockquotes) are tracked via a small stack structure. Experimental delimiter-only math performs a bounded closing-delimiter lookahead so malformed math cannot consume the rest of the document.
-3. **Inline parsing**: For ranges that require inline formatting (links, emphasis, code spans), `inlineTokens` performs another byte-level pass within the line boundaries. It produces typed tokens (`text`, `link`, `img`, `code`, `autolink`, `strike`, ...). Multiple passes are avoided by piggybacking on the already segmented line spans.
+3. **Inline parsing**: `markdownDocument` groups logical paragraphs, headings and list items, so `inlineTokens` can match formatting across line endings. An unresolved label can trigger one lazy scan for forward definitions. It doesn't build a document tree.
 4. **Rendering**: HTML, Canvas, and PDF consume the block/inline event stream without building an intermediate document tree. The HTML renderer writes directly into an arena-like buffer (see `arena.ts`), while Canvas and PDF emit drawing operations from the same source ranges.
 
 Important details:
@@ -337,11 +339,12 @@ export class MDParser {
 }
 
 // renderHTMLFromBlocks (simplified) in src/parser/html-renderer.ts
-for (const ev of blocks(u8)) {
+const doc = markdownDocument(u8);
+for (const ev of doc.events) {
   switch (ev.type) {
     case 'heading':
       arena.writeBytes(TAG.hPre[ev.level - 1]);
-      renderInline(u8, ev.s, ev.e, arena, options);
+      renderInline(ev.input ?? u8, ev.s, ev.e, arena, { ...options, references: doc.lookup });
       arena.writeBytes(TAG.hClose[ev.level - 1]);
       break;
     case 'codeOpen':
@@ -394,7 +397,7 @@ for (const ev of blocks(u8)) {
 
 ### Areas for Improvement
 
-- **Streaming input**: Although the parser is single-pass, it still expects the full Uint8Array. Enabling incremental parsing (e.g., processing chunks from a stream) would reduce memory spikes for very large documents.
+- **Streaming input**: Block events stream from a complete Uint8Array. Incremental chunks and forward references need a separate input-lifetime contract.
 - **Error recovery**: Inline parsing errs on the side of stopping at malformed constructs. Better error recovery could keep rendering intact even when Markdown is intentionally or accidentally broken.
 - **Extensibility hooks**: Callbacks for custom block/inline tokens could be surfaced. Today, extensions require forking the parser.
 - **Canvas accessibility**: The Canvas renderer focuses on presentation. To serve assistive technologies, a hybrid mode that emits both Canvas and hidden HTML (or ARIA descriptions) would close the accessibility gap.
@@ -446,6 +449,7 @@ You can also use the individual parsers and renderers:
 - `lineSpans(u8: Uint8Array)`: Generator yielding line spans
 - `inlineTokens(u8: Uint8Array, s: number, e: number)`: Generator yielding inline tokens
 - `blocks(u8: Uint8Array)`: Generator yielding block events
+- `markdownDocument(bytes, options?)`: Document-aware event stream for custom renderers. For a paragraph, pass `ev.input ?? bytes` with `ev.s, ev.e, { references: doc.lookup }` to `inlineTokens`. Link and image destination/title offsets use `token.targetSource ?? input`; label offsets always use the inline input.
 - `renderHTMLFromBlocks(u8: Uint8Array, options?: ParserOptions)`: Render blocks to HTML
 - `renderToCanvasFromBlocks(u8: Uint8Array, canvas: HTMLCanvasElement, options?: ParserOptions)`: Render blocks to canvas
 - `renderDiagramToSvg(source: Uint8Array, options?)`: Render the documented Mermaid-compatible subset through the native diagram scene
@@ -474,6 +478,7 @@ npm test
 # Run specific test suites
 npm run test:golden     # Golden tests for parser output
 npm run test:property   # Property-based tests for parser invariants
+npm run test:conformance # Official CommonMark and GFM examples, per-section results
 npm run test:bench      # Performance benchmarks
 
 # Watch mode for development

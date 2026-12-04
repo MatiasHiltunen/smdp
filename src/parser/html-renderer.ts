@@ -4,8 +4,11 @@
 
 import { HtmlArena } from './arena';
 import { TAG, TD, TE } from './constants';
-import { blocks } from './block-parser';
-import { inlineTokens } from './inline-parser';
+import { markdownDocument } from './paragraphs';
+import type { ReferenceLookup } from './references';
+import { rawTagEnd } from './raw-tag';
+import { codeSpanBytes, inlineTokens, labelText } from './inline-parser';
+import { markdownString, markdownUrl, encodeDestination } from './markdown-strings';
 import type { ListStackItem } from './types';
 import { highlightCodeBlock } from '../highlight';
 import { bufferCodeBlock } from './code-block-buffer';
@@ -15,11 +18,6 @@ import { renderMathToSvg } from '../math/index';
 
 function decodeSpan(u8: Uint8Array, s: number, e: number): string {
   return TD.decode(u8.subarray(s, e));
-}
-
-function isAsciiAlpha(byte: number): boolean {
-  const lower = byte | 32;
-  return lower >= 0x61 && lower <= 0x7a;
 }
 
 type RawHtmlState = {
@@ -267,36 +265,21 @@ function renderRawHtmlLine(
   let textStart = s;
   while (i < e) {
     if (u8[i] === 0x3c && i + 2 < e) { // <
-      let probe = i + 1;
-      if (u8[probe] === 0x2f) probe++; // optional /
-      const first = probe < e ? u8[probe] : 0;
-      if (isAsciiAlpha(first) || first === 0x21) {
-        let close = probe + 1;
-        while (close < e && u8[close] !== 0x3e) close++; // >
-        if (close < e) {
-          if (i > textStart) {
-            writeEscapedHtmlTextInRawContext(out, u8, textStart, i);
-          }
-          const rawTag = decodeSpan(u8, i, close + 1);
-          const sanitizedTag = sanitizeRawHtmlTag(
-            rawTag,
-            urlAllowlist,
-            baseUrl,
-            rawHtmlState,
-          );
-          if (sanitizedTag) {
-            out.writeUtf8(sanitizedTag);
-          }
-          i = close + 1;
-          textStart = i;
-          continue;
+      const after = rawTagEnd(u8, i, e);
+      if (after > i) {
+        if (i > textStart && !rawHtmlState.suppressedTag) {
+          writeEscapedHtmlTextInRawContext(out, u8, textStart, i);
         }
+        const tag = sanitizeRawHtmlTag(decodeSpan(u8, i, after), urlAllowlist, baseUrl, rawHtmlState);
+        if (tag) out.writeUtf8(tag);
+        i = textStart = after;
+        continue;
       }
     }
     i++;
   }
 
-  if (textStart < e) {
+  if (textStart < e && !rawHtmlState.suppressedTag) {
     writeEscapedHtmlTextInRawContext(out, u8, textStart, e);
   }
 }
@@ -309,29 +292,48 @@ function renderInline(
   s: number,
   e: number,
   out: HtmlArena,
-  options: ParserOptions = {},
+  options: ParserOptions & { references?: ReferenceLookup } = {},
   rawHtmlState: RawHtmlState = { suppressedTag: null },
+  anchorThrough?: (offset: number) => void,
+  inLink = false,
+  tableCell = false,
 ): void {
   const urlAllowlist = options.urlAllowlist ?? defaultUrlAllowlist;
   const baseUrl = options.baseUrl;
 
   const inlineParseOptions = {
+    inLink,
+    tableCell,
+    references: options.references,
     ...(options.allowRawHtml ? { allowRawHtml: true } : {}),
     math: options.math !== false,
   };
   for (const tok of inlineTokens(u8, s, e, inlineParseOptions)) {
+    if (anchorThrough && 's' in tok) anchorThrough(tok.s);
     if (rawHtmlState.suppressedTag && tok.kind !== 'rawHtml') {
       continue;
     }
 
     switch (tok.kind) {
+      case 'entity': {
+        const value = TE.encode(tok.value);
+        out.writeEscaped(value, 0, value.length);
+        break;
+      }
       case 'text':
         out.writeEscaped(u8, tok.s, tok.e);
+        break;
+      case 'lineBreak':
+        out.writeBytes(tok.hard ? TAG.hardBreak : TAG.br);
+        anchorThrough?.(tok.e);
         break;
         
       case 'code':
         out.writeBytes(TAG.codeOpen);
-        out.writeEscaped(u8, tok.s, tok.e);
+        if (tok.multiline || tok.tableCell) {
+          const bytes = codeSpanBytes(u8, tok);
+          out.writeEscaped(bytes, 0, bytes.length);
+        } else out.writeEscaped(u8, tok.s, tok.e);
         out.writeBytes(TAG.codeClose);
         break;
 
@@ -352,32 +354,35 @@ function renderInline(
         
       case 'img': {
         out.writeBytes(TAG.imgPre);
-        out.writeEscaped(u8, tok.altS, tok.altE);
+        const alt = TE.encode(labelText(u8, tok.altS, tok.altE, inlineParseOptions));
+        out.writeEscaped(alt, 0, alt.length);
         out.writeBytes(TAG.imgMid);
-        const srcText = decodeSpan(u8, tok.srcS, tok.srcE);
+        const srcText = markdownUrl(tok.targetSource ?? u8, tok.srcS, tok.srcE);
         const resolvedSrc = resolveUrlRelativeToBase(srcText, baseUrl);
         if (urlAllowlist(resolvedSrc)) {
           const encoded = TE.encode(resolvedSrc);
           out.writeEscaped(encoded, 0, encoded.length);
         }
+        writeTitle(tok.targetSource ?? u8, tok, out);
         out.writeBytes(TAG.imgClose);
         break;
       }
 
       case 'link': {
-        const hrefText = decodeSpan(u8, tok.hrefS, tok.hrefE);
+        const hrefText = markdownUrl(tok.targetSource ?? u8, tok.hrefS, tok.hrefE);
         const resolvedHref = resolveUrlRelativeToBase(hrefText, baseUrl);
         const allowed = urlAllowlist(resolvedHref);
         if (allowed) {
           out.writeBytes(TAG.aOpenPre);
           const encoded = TE.encode(resolvedHref);
           out.writeEscaped(encoded, 0, encoded.length);
+          writeTitle(tok.targetSource ?? u8, tok, out);
           out.writeBytes(TAG.aMid);
-          renderInline(u8, tok.textS, tok.textE, out, options, rawHtmlState);
+          renderInline(u8, tok.textS, tok.textE, out, options, rawHtmlState, anchorThrough, true, tableCell);
           out.writeBytes(TAG.aClose);
         } else {
           // Fallback to plain text if URL is not allowed
-          renderInline(u8, tok.textS, tok.textE, out, options, rawHtmlState);
+          renderInline(u8, tok.textS, tok.textE, out, options, rawHtmlState, anchorThrough, true, tableCell);
         }
         break;
       }
@@ -418,7 +423,7 @@ function renderInline(
           : tok.isWww
             ? 'https://' + label
             : label;
-        const resolvedHref = resolveUrlRelativeToBase(hrefText, baseUrl);
+        const resolvedHref = resolveUrlRelativeToBase(encodeDestination(hrefText), baseUrl);
         const allowed = urlAllowlist(resolvedHref);
         if (allowed) {
           out.writeBytes(TAG.aOpenPre);
@@ -458,9 +463,13 @@ function renderInline(
   }
 }
 
-/**
- * Renders blocks to HTML string
- */
+function writeTitle(src: Uint8Array, tok: { titleS?: number; titleE?: number }, out: HtmlArena) {
+  if (tok.titleS === undefined || tok.titleE === undefined) return;
+  out.writeAscii('" title="');
+  const title = TE.encode(markdownString(src, tok.titleS, tok.titleE));
+  out.writeEscaped(title, 0, title.length);
+}
+
 export async function renderHTMLFromBlocks(u8: Uint8Array, options: ParserOptions = {}): Promise<string> {
   const out = new HtmlArena();
   // Heuristic: output is usually within ~1.2x of input plus tags
@@ -468,14 +477,13 @@ export async function renderHTMLFromBlocks(u8: Uint8Array, options: ParserOption
   out.reserve(reserveApprox);
   // Lightweight list/bq tracking to add structure around items
   const listStack: ListStackItem[] = [];
-  let paraOpen = false;
-  let paraHardBreak = false;
   let bqDepth = 0;
   let inCode = false;
   let codeBuffer: Array<{ s: number; e: number }> | null = null;
   let codeLang: string | undefined;
   let diagramIndex = 0;
-  let tableAlignments: Array<'left' | 'center' | 'right'> = [];
+  let tableAlignments: Array<'left' | 'center' | 'right' | undefined> = [];
+  let tableBodyOpen = false;
   const footnotes: Array<{ idS: number; idE: number; contentS: number; contentE: number }> = [];
   const rawHtmlState: RawHtmlState = { suppressedTag: null };
   let sourceOffset = 0;
@@ -484,7 +492,8 @@ export async function renderHTMLFromBlocks(u8: Uint8Array, options: ParserOption
   const getSourceLine = (offset: number): number => {
     const target = Math.max(sourceOffset, Math.min(offset, u8.length));
     while (sourceOffset < target) {
-      if (u8[sourceOffset] === 0x0a) sourceLine++;
+      const byte = u8[sourceOffset];
+      if (byte === 0x0d || (byte === 0x0a && (sourceOffset === 0 || u8[sourceOffset - 1] !== 0x0d))) sourceLine++;
       sourceOffset++;
     }
     return sourceLine;
@@ -498,7 +507,7 @@ export async function renderHTMLFromBlocks(u8: Uint8Array, options: ParserOption
   };
 
   const writeSourceAnchor = (offset: number): void => {
-    writeSourceAnchorAtLine(getSourceLine(offset));
+    if (options.sourceLineAttributes) writeSourceAnchorAtLine(getSourceLine(offset));
   };
 
   const writeHighlightedCode = (
@@ -549,14 +558,6 @@ export async function renderHTMLFromBlocks(u8: Uint8Array, options: ParserOption
       lineIndex++;
     }
     out.writeBytes(highlighted.subarray(chunkStart));
-  };
-
-  const closePara = (): void => {
-    if (paraOpen) {
-      out.writeBytes(TAG.pClose);
-      paraOpen = false;
-      paraHardBreak = false;
-    }
   };
 
   const flushCodeBlock = async (): Promise<void> => {
@@ -653,56 +654,65 @@ export async function renderHTMLFromBlocks(u8: Uint8Array, options: ParserOption
     ...(options.allowRawHtml ? { allowRawHtml: true } : {}),
     math: options.math !== false,
   };
-  for (const ev of blocks(u8, blockParseOptions)) {
+  const renderParagraphInline = (ev: { s: number; e: number; input?: Uint8Array; mapping?: Array<{ offset: number; source: number }> }) => {
+    if (!ev.mapping) {
+      writeSourceAnchor(ev.s);
+      renderInline(ev.input ?? u8, ev.s, ev.e, out, inlineOptions, rawHtmlState);
+      return;
+    }
+    const mapping = ev.mapping;
+    let index = 0;
+    const through = (offset: number) => {
+      while (index < mapping.length && mapping[index].offset <= offset) writeSourceAnchor(mapping[index++].source);
+    };
+    through(ev.s);
+    renderInline(ev.input ?? u8, ev.s, ev.e, out, inlineOptions, rawHtmlState, through);
+    through(ev.e);
+  };
+  const doc = markdownDocument(u8, blockParseOptions, options.sourceLineAttributes);
+  const inlineOptions = { ...options, references: doc.lookup };
+  for (const ev of doc.events) {
     switch (ev.type) {
       case 'bqOpen':
-        closePara();
         closeListsAll();
         out.writeBytes(TAG.bqOpen);
         bqDepth++;
         break;
 
       case 'bqClose':
-        closePara();
         closeListsAll();
         out.writeBytes(TAG.bqClose);
         bqDepth = Math.max(0, bqDepth - 1);
         break;
 
       case 'hr':
-        closePara();
         closeListsAll();
         out.writeBytes(TAG.hr);
         break;
 
       case 'heading':
-        closePara();
         closeListsAll();
-        writeSourceAnchor(ev.s);
         out.writeBytes(TAG.hPre[ev.level - 1]);
-        renderInline(u8, ev.s, ev.e, out, options, rawHtmlState);
+        renderParagraphInline(ev);
         out.writeBytes(TAG.hClose[ev.level - 1]);
         break;
 
       case 'listOpen':
-        closePara();
         openList(ev.kind, ev.start);
         break;
 
       case 'listItem':
         startLi(ev.task === true);
-        writeSourceAnchor(ev.s);
         if (ev.task) {
           out.writeAscii('<input class="task-list-item-checkbox" type="checkbox" disabled');
           if (ev.checked) out.writeAscii(' checked');
           out.writeAscii('> ');
         }
-        renderInline(u8, ev.s, ev.e, out, options, rawHtmlState);
-        out.writeBytes(TAG.lf);
+        renderParagraphInline(ev);
+        if (ev.task || ev.s < ev.e) out.writeBytes(TAG.lf);
         break;
 
       case 'listClose':
-        closePara();
         // Pop until matching kind (blocks() guarantees well-formedness)
         while (listStack.length) {
           const top = listStack.pop()!;
@@ -713,20 +723,17 @@ export async function renderHTMLFromBlocks(u8: Uint8Array, options: ParserOption
         break;
 
       case 'paraLine':
-        if (!paraOpen) {
-          closeListsAll();
-          out.writeBytes(TAG.pOpen);
-          paraOpen = true;
-        } else {
-          out.writeBytes(paraHardBreak ? TAG.hardBreak : TAG.br);
-        }
-        writeSourceAnchor(ev.s);
-        renderInline(u8, ev.s, ev.e, out, options, rawHtmlState);
-        paraHardBreak = ev.hardBreak === true;
+        closeListsAll();
+        out.writeBytes(TAG.pOpen);
+        renderParagraphInline(ev);
+        out.writeBytes(TAG.pClose);
+        break;
+
+      case 'paragraphBreak':
+        // renderBlocks has already flushed the complete inline paragraph.
         break;
 
       case 'rawHtmlLine':
-        closePara();
         closeListsAll();
         writeSourceAnchor(ev.s);
         renderRawHtmlLine(u8, ev.s, ev.e, out, options, rawHtmlState);
@@ -734,7 +741,6 @@ export async function renderHTMLFromBlocks(u8: Uint8Array, options: ParserOption
         break;
 
       case 'codeOpen':
-        closePara();
         closeListsAll();
         inCode = true;
         codeBuffer = [];
@@ -755,49 +761,49 @@ export async function renderHTMLFromBlocks(u8: Uint8Array, options: ParserOption
         break;
 
       case 'tableOpen':
-        closePara();
         closeListsAll();
         out.writeBytes(TAG.tableOpen);
         break;
 
       case 'tableHeader':
-        tableAlignments = ev.cells.map((cell) => cell.align);
+        tableAlignments = ev.cells.map((cell) => cell.implicit ? undefined : cell.align);
         out.writeBytes(TAG.theadOpen);
         for (let index = 0; index < ev.cells.length; index++) {
           const cell = ev.cells[index];
-          const thTag = cell.align === 'center' ? TAG.thCenter : 
+          const thTag = cell.implicit ? TAG.thOpen : cell.align === 'center' ? TAG.thCenter :
                         cell.align === 'right' ? TAG.thRight : TAG.thLeft;
           out.writeBytes(thTag);
           if (index === 0) writeSourceAnchor(cell.s);
-          renderInline(u8, cell.s, cell.e, out, options, rawHtmlState);
+          renderInline(u8, cell.s, cell.e, out, inlineOptions, rawHtmlState, undefined, false, true);
           out.writeBytes(TAG.thClose);
         }
         out.writeBytes(TAG.theadClose);
         break;
 
       case 'tableRow':
+        if (!tableBodyOpen) { out.writeBytes(TAG.tbodyOpen); tableBodyOpen = true; }
         out.writeBytes(TAG.trOpen);
         for (let index = 0; index < ev.cells.length; index++) {
           const cell = ev.cells[index];
-          const align = tableAlignments[index] ?? 'left';
-          const tdTag = align === 'center' ? TAG.tdCenter :
+          const align = tableAlignments[index];
+          const tdTag = !align ? TAG.tdOpen : align === 'center' ? TAG.tdCenter :
                         align === 'right' ? TAG.tdRight : TAG.tdLeft;
           out.writeBytes(tdTag);
           if (index === 0) writeSourceAnchor(cell.s);
-          renderInline(u8, cell.s, cell.e, out, options, rawHtmlState);
+          renderInline(u8, cell.s, cell.e, out, inlineOptions, rawHtmlState, undefined, false, true);
           out.writeBytes(TAG.tdClose);
         }
         out.writeBytes(TAG.trClose);
         break;
 
       case 'tableClose':
-        out.writeBytes(TAG.tbodyClose);
+        if (tableBodyOpen) out.writeBytes(TAG.tbodyClose);
+        tableBodyOpen = false;
         out.writeBytes(TAG.tableClose);
         tableAlignments = [];
         break;
 
       case 'infoOpen':
-        closePara();
         closeListsAll();
         switch (ev.infoType) {
           case 'info':
@@ -816,7 +822,6 @@ export async function renderHTMLFromBlocks(u8: Uint8Array, options: ParserOption
         break;
 
       case 'infoClose':
-        closePara();
         out.writeBytes(TAG.infoBlockClose);
         break;
 
@@ -832,7 +837,6 @@ export async function renderHTMLFromBlocks(u8: Uint8Array, options: ParserOption
     }
   }
 
-  closePara();
   closeListsAll();
   if (inCode) {
     await flushCodeBlock();
@@ -846,7 +850,7 @@ export async function renderHTMLFromBlocks(u8: Uint8Array, options: ParserOption
       out.writeAscii('<li id="fn-');
       out.writeEscaped(u8, fn.idS, fn.idE);
       out.writeAscii('">');
-      renderInline(u8, fn.contentS, fn.contentE, out, options, rawHtmlState);
+      renderInline(u8, fn.contentS, fn.contentE, out, inlineOptions, rawHtmlState);
       out.writeAscii(' <a href="#fnref-');
       out.writeEscaped(u8, fn.idS, fn.idE);
       out.writeAscii('" class="footnote-backref">');

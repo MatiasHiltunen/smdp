@@ -4,6 +4,7 @@
 
 import type { FenceInfo, FenceMeta, ListMarker, UrlScan } from './types';
 import { TD } from './constants';
+import { markdownString } from './markdown-strings';
 
 export const isSpace = (c: number): boolean => c === 0x20 || c === 0x09;
 
@@ -79,7 +80,11 @@ export function detectFence(
     i++;
   }
   
-  return len >= 3 ? { ch: c, len } : null;
+  if (len < 3) return null;
+  if (c === 0x60) {
+    for (let j = i; j < e; j++) if (u8[j] === c) return null;
+  }
+  return { ch: c, len };
 }
 
 /* export function parseFenceMeta(u8: Uint8Array, s: number, e: number): FenceMeta | undefined {
@@ -159,7 +164,7 @@ export function parseFenceMeta(
     return undefined;
   }
 
-  const infoString = TD.decode(u8.subarray(start, end)).trim();
+  const infoString = markdownString(u8, start, end).trim();
 
   if (!infoString) {
     return undefined;
@@ -343,9 +348,9 @@ export function isTableSeparator(
   u8: Uint8Array,
   start: number,
   end: number,
-): { isTable: boolean; alignments: Array<'left' | 'center' | 'right'> } {
+): { isTable: boolean; alignments: Array<'left' | 'center' | 'right' | undefined> } {
   let i = skipSpaces(u8, start, end);
-  const alignments: Array<'left' | 'center' | 'right'> = [];
+  const alignments: Array<'left' | 'center' | 'right' | undefined> = [];
 
   if (i < end && u8[i] === 0x7c) i++; // Optional leading |.
   
@@ -384,7 +389,7 @@ export function isTableSeparator(
     } else if (rightColon) {
       alignments.push('right');
     } else {
-      alignments.push('left');
+      alignments.push(leftColon ? 'left' : undefined);
     }
     
     i = skipSpaces(u8, i, end);
@@ -411,6 +416,7 @@ export function parseTableRow(
   end: number,
 ): Array<{ s: number; e: number }> {
   const cells: Array<{ s: number; e: number }> = [];
+  while (end > start && isSpace(u8[end - 1])) end--;
   let i = skipSpaces(u8, start, end);
   
   // Skip leading |
@@ -423,7 +429,8 @@ export function parseTableRow(
     const cellStart = i;
     
     // Find next | or end
-    while (i < end && u8[i] !== 0x7c) { // |
+    while (i < end && u8[i] !== 0x7c) {
+      if (u8[i] === 0x5c && i + 1 < end) i++;
       i++;
     }
     

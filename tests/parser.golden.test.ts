@@ -79,9 +79,9 @@ End of content`;
 <p>Blockquote here</p>
 </blockquote>
 <hr>
-<p><a href="https://example.com">Link text</a>
-<img alt="Alt text" src="https://example.com/image.png">
-<del>Strikethrough text</del></p>
+<p><a href="https://example.com">Link text</a></p>
+<p><img alt="Alt text" src="https://example.com/image.png"></p>
+<p><del>Strikethrough text</del></p>
 <ul>
 <li class="task-list-item"><input class="task-list-item-checkbox" type="checkbox" disabled> Task list item (unchecked)
 </li>
@@ -90,11 +90,11 @@ End of content`;
 </ul>
 <table>
 <thead>
-<tr><th style="text-align:left">Header 1</th><th style="text-align:left">Header 2</th></tr>
+<tr><th>Header 1</th><th>Header 2</th></tr>
 </thead>
 <tbody>
-<tr><td style="text-align:left">Cell 1</td><td style="text-align:left">Cell 2</td></tr>
-<tr><td style="text-align:left">Cell 3</td><td style="text-align:left">Cell 4</td></tr>
+<tr><td>Cell 1</td><td>Cell 2</td></tr>
+<tr><td>Cell 3</td><td>Cell 4</td></tr>
 </tbody>
 </table>
 <p>End of content</p>`;
@@ -204,7 +204,7 @@ test("golden: URL allowlist", async () => {
   const expected = `<p><a href="http://example.com">Valid HTTP link</a>
 <a href="https://example.com">Valid HTTPS link</a>
 <a href="mailto:test@example.com">Valid mailto link</a>
-Invalid javascript link)
+Invalid javascript link
 <a href="relative/path">Relative link</a>
 <a href="//example.com/path">Protocol-relative link</a></p>`;
 

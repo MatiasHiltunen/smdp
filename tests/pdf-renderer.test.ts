@@ -403,7 +403,7 @@ const second = 2;
 });
 
 test("keeps a blockquote opening border with its first line after a page break", () => {
-  const filler = Array.from({ length: 22 }, () => "Filler line.").join("\n\n");
+  const filler = Array.from({ length: 6 }, () => "Filler line.").join("\n\n");
   const pdf = renderPDFFromBlocks(
     u8(`${filler}\n\n> Quoted line stays with its border.`),
     {
@@ -422,6 +422,8 @@ test("keeps a blockquote opening border with its first line after a page break",
   assert.equal(streams.length, 2);
   assert.doesNotMatch(streams[0], new RegExp(borderPaint));
   assert.match(streams[1], new RegExp(borderPaint));
+  assert.ok(streams[1].includes('<51756F746564> Tj')); // "Quoted" on the border's page
+  assert.ok(!streams[1].includes('<46696C6C6572> Tj')); // All filler stayed on page one
 });
 
 test("keeps multiline syntax state across PDF code rows", () => {

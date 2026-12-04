@@ -6,13 +6,13 @@
 import type { BlockEvent, BlockState } from './types';
 import { lineSpans } from './line-parser';
 import { TD } from './constants';
+import { readDefinition } from './references';
 import {
   isBlank,
   isHr,
   detectFence,
   parseListMarker,
   skipSpaces,
-  hasRepeat,
   isSpace,
   isTableSeparator,
   parseTableRow,
@@ -175,8 +175,6 @@ function detectSetextHeadingUnderline(
   }
   while (i < e && isSpace(u8[i])) i++;
   if (i !== e || count === 0) return null;
-  // A lone dash is an empty list marker rather than a Setext underline.
-  if (marker === 0x2d && count === 1) return null;
   return marker === 0x3d ? 1 : 2;
 }
 
@@ -199,6 +197,21 @@ function canBeSetextHeadingText(
     if (rawTag && RAW_HTML_BLOCK_TAGS.has(rawTag.tagName)) return false;
   }
   return true;
+}
+
+function interruptsParagraph(src: Uint8Array, s: number, e: number, raw: boolean): boolean {
+  if (s >= e) return true;
+  const c = src[s];
+  if (c === 35 && isAtxHeadingLine(src, s, e)) return true;
+  if ((c === 42 || c === 45 || c === 95) && isHr(src, s, e)) return true;
+  if (c === 62 || detectFence(src, s, e) || isFootnoteDefinitionLine(src, s, e)) return true;
+  if (c === 58 && detectInfoBlock(src, s, e).isInfo) return true;
+  if (raw && c === 60) {
+    const tag = parseRawHtmlBlockTag(src, s, e);
+    if (tag && RAW_HTML_BLOCK_TAGS.has(tag.tagName)) return true;
+  }
+  const list = parseListMarker(src, s, e);
+  return !!list && list.afterStart < e && (list.type === 'ul' || list.start === 1);
 }
 
 function parseParagraphLine(
@@ -228,6 +241,7 @@ function parseParagraphLine(
     }
   }
 
+  while (e > s && isSpace(u8[e - 1])) e--;
   return { e, hardBreak: false };
 }
 
@@ -249,7 +263,7 @@ function isTableRowContinuation(
   allowRawHtml: boolean,
 ): boolean {
   const i = skipSpaces(u8, start, end);
-  if (i >= end || !hasTablePipe(u8, i, end)) return false;
+  if (i >= end) return false;
   if (u8[i] === 0x7c) return true; // Explicit leading pipe.
 
   // Pipe-less rows are valid GFM table rows, but block constructs still end
@@ -280,14 +294,11 @@ function skipBlockquotePrefixes(
   let count = 0;
 
   while (i < e && count < maxPrefixes) {
-    const c = u8[i];
-    if (isSpace(c)) {
-      i++;
-      continue;
-    }
-    if (c === 0x3e) { // >
+    let prefix = i;
+    while (prefix < e && prefix - i < 3 && u8[prefix] === 0x20) prefix++;
+    if (prefix < e && u8[prefix] === 0x3e) { // >
       count++;
-      i++;
+      i = prefix + 1;
       if (i < e && u8[i] === 0x20) i++;
       continue;
     }
@@ -418,6 +429,21 @@ export function* blocks(
   u8: Uint8Array,
   options: BlockParseOptions = {},
 ): Generator<BlockEvent> {
+  let pending: Extract<BlockEvent, { type: 'paraLine' | 'listContinuation' }> | undefined;
+  for (const ev of blockEvents(u8, options)) {
+    if (pending) {
+      const continues = ev.type === 'listContinuation' || (pending.type === 'paraLine' &&
+        (ev.type === 'paraLine' || (ev.type === 'heading' && ev.setext)));
+      yield continues ? pending : { type: pending.type, s: pending.s, e: pending.e + Number(u8[pending.e] === 92) };
+      pending = undefined;
+    }
+    if ((ev.type === 'paraLine' || ev.type === 'listContinuation') && ev.hardBreak) pending = ev;
+    else yield ev;
+  }
+  if (pending) yield { type: pending.type, s: pending.s, e: pending.e + Number(u8[pending.e] === 92) };
+}
+
+function* blockEvents(u8: Uint8Array, options: BlockParseOptions): Generator<BlockEvent> {
   const allowRawHtml = options.allowRawHtml === true;
   const mathEnabled = options.math !== false;
   let mathClose: { delimiter: '$$' | '\\]'; blockquoteLevel: number } | null = null;
@@ -443,9 +469,19 @@ export function* blocks(
   const iterator = lineSpans(u8)[Symbol.iterator]();
   let current = iterator.next();
   let next = iterator.next();
+  let paragraph = false;
+  let fenceIndent = 0;
+  let indented = false;
+  const pendingBlanks: Array<{ s: number; e: number }> = [];
+  function* endLists(): Generator<BlockEvent> {
+    while (st.listStack.length) yield { type: 'listClose', kind: st.listStack.pop()!.kind };
+  }
 
   while (!current.done) {
     const { start, end } = current.value;
+    const wasParagraph = paragraph;
+    paragraph = false;
+    const quote = skipBlockquotePrefixes(u8, start, end, Infinity);
     let skipNext = false;
     try {
 
@@ -454,8 +490,11 @@ export function* blocks(
     // those blocks from being nested inside <tbody> or reordered by buffered
     // renderers.
     if (st.inTable) {
-      if (isTableRowContinuation(u8, start, end, allowRawHtml)) {
-        const cells = parseTableRow(u8, start, end);
+      if (quote.count === st.bqLevel && isTableRowContinuation(u8, quote.index, end, allowRawHtml)) {
+        const cells = parseTableRow(u8, quote.index, end);
+        const width = st.tableAlignments.length;
+        if (cells.length > width) cells.length = width;
+        while (cells.length < width) cells.push({ s: end, e: end });
         yield { type: 'tableRow', cells };
         continue;
       }
@@ -486,63 +525,40 @@ export function* blocks(
       continue;
     }
     
-    // Handle info blocks
-    const infoCheck = detectInfoBlock(u8, start, end);
-    if (infoCheck.isInfo) {
-      if (infoCheck.isClose) {
-        if (st.inInfo) {
-          st.inInfo = false;
-          delete st.infoType;
-          yield { type: 'infoClose' };
-        }
-        continue;
-      } else if (infoCheck.type) {
-        st.inInfo = true;
-        st.infoType = infoCheck.type;
-        yield { type: 'infoOpen', infoType: infoCheck.type as 'info' | 'warning' | 'error' | 'success' };
-        continue;
-      }
-    }
-    
     if (st.inFence) {
-      let lineStart = start;
-      if (st.bqLevel > 0) {
-        const stripped = skipBlockquotePrefixes(u8, start, end, st.bqLevel);
-        if (stripped.count > 0) {
-          lineStart = stripped.index;
+      const prefix = skipBlockquotePrefixes(u8, start, end, st.bqLevel);
+      if (prefix.count === st.bqLevel) {
+        let content = prefix.index;
+        let marker = content;
+        while (marker < end && marker - content < 3 && u8[marker] === 0x20) marker++;
+        let tail = marker;
+        while (tail < end && u8[tail] === st.fenceCh) tail++;
+        if (tail - marker < st.fenceLen || !isBlank(u8, tail, end)) {
+          while (content < end && content - prefix.index < fenceIndent && u8[content] === 0x20) content++;
+          yield { type: 'codeText', s: content, e: end };
+          continue;
         }
       }
-
-      let i = skipSpaces(u8, lineStart, end);
-      if (hasRepeat(u8, i, end, st.fenceCh, st.fenceLen)) {
-        st.inFence = false;
-        st.fenceCh = 0;
-        st.fenceLen = 0;
-        st.fenceInfo = undefined;
-        yield { type: 'codeClose' };
-        continue;
-      }
-      yield { type: 'codeText', s: lineStart, e: end };
-      continue;
+      st.inFence = false;
+      yield { type: 'codeClose' };
+      if (prefix.count === st.bqLevel) continue;
+      // Leaving a container implicitly ends its fence; reprocess this line.
     }
 
-    // Blockquote prefixes
-    let i = start;
-    let bq = 0;
-    
-    while (i < end) {
-      const c = u8[i];
-      if (isSpace(c)) {
-        i++;
-        continue;
-      }
-      if (c === 0x3e) { // >
-        bq++;
-        i++;
-        if (i < end && u8[i] === 0x20) i++;
-        continue;
-      }
-      break;
+    let bq = quote.count;
+    const i = skipSpaces(u8, quote.index, end);
+    let cut = quote.index;
+    let columns = 0;
+    while (cut < i && columns < 4) columns += u8[cut++] === 9 ? 4 - columns % 4 : 1;
+    const deep = columns >= 4 && !st.listStack.length;
+    // Missing '>' markers are allowed only for a continuing paragraph.
+    if (bq < st.bqLevel && wasParagraph && i < end &&
+        (deep || !interruptsParagraph(u8, i, end, allowRawHtml))) bq = st.bqLevel;
+    if (bq !== st.bqLevel) yield* endLists();
+    if (indented && (bq !== st.bqLevel || (i !== end && !deep))) {
+      indented = false;
+      pendingBlanks.length = 0;
+      yield { type: 'codeClose' };
     }
     
     while (st.bqLevel < bq) {
@@ -552,6 +568,46 @@ export function* blocks(
     while (st.bqLevel > bq) {
       st.bqLevel--;
       yield { type: 'bqClose' };
+    }
+
+    if (st.listStack.length && i < end) {
+      const marker = parseListMarker(u8, i, end);
+      const table = !next.done && hasTablePipe(u8, i, end) && isTableSeparator(u8, next.value.start, next.value.end).isTable;
+      const special = mathEnabled && ((u8[i] === 36 && u8[i + 1] === 36) || (u8[i] === 92 && u8[i + 1] === 91));
+      if (!marker && !table && !special && !interruptsParagraph(u8, i, end, allowRawHtml)) {
+        yield { type: 'listContinuation', s: i, ...parseParagraphLine(u8, i, end) };
+        continue;
+      }
+      if (!marker || isHr(u8, i, end)) yield* endLists();
+    }
+
+    if (indented && i === end) {
+      pendingBlanks.push({ s: cut, e: end });
+      continue;
+    }
+    if (deep && i !== end && !wasParagraph) {
+      if (!indented) { indented = true; yield { type: 'codeOpen' }; }
+      for (const blank of pendingBlanks) yield { type: 'codeText', ...blank };
+      pendingBlanks.length = 0;
+      yield { type: 'codeText', s: cut, e: end };
+      continue;
+    }
+    if (deep && wasParagraph && i !== end) {
+      paragraph = true;
+      yield { type: 'paraLine', s: i, ...parseParagraphLine(u8, i, end) };
+      continue;
+    }
+
+    const infoCheck = detectInfoBlock(u8, i, end);
+    if (infoCheck.isClose && st.inInfo) {
+      st.inInfo = false;
+      yield { type: 'infoClose' };
+      continue;
+    }
+    if (infoCheck.type && !st.inInfo) {
+      st.inInfo = true;
+      yield { type: 'infoOpen', infoType: infoCheck.type as 'info' | 'warning' | 'error' | 'success' };
+      continue;
     }
 
     if (allowRawHtml && st.inRawSummary) {
@@ -609,6 +665,7 @@ export function* blocks(
     }
 
     if (isBlank(u8, i, end)) {
+      if (wasParagraph) yield { type: 'paragraphBreak' };
       // Blank line closes lists
       while (st.listStack.length) {
         const item = st.listStack.pop()!;
@@ -641,9 +698,10 @@ export function* blocks(
       continue;
     }
 
-    // Single-line Setext headings. The existing one-line lookahead lets the
-    // parser consume the underline without buffering or constructing a tree.
-    if (!next.done && canBeSetextHeadingText(u8, i, end, allowRawHtml)) {
+    // Detect the underline with one line of lookahead. The renderer joins
+    // preceding paragraph spans into the same heading. A definition on its
+    // own is not heading text, so its following underline stays in the input.
+    if (!next.done) {
       const nextContent = skipBlockquotePrefixes(
         u8,
         next.value.start,
@@ -656,8 +714,10 @@ export function* blocks(
           nextContent.index,
           next.value.end,
         );
-        if (setextLevel) {
-          yield { type: 'heading', level: setextLevel, s: i, e: end };
+        if (setextLevel && canBeSetextHeadingText(u8, i, end, allowRawHtml) &&
+            (wasParagraph || u8[i] !== 91 || !readDefinition(u8, i, end))) {
+          const trimmed = trimLine(u8, i, end);
+          yield { type: 'heading', level: setextLevel, ...trimmed, setext: true };
           skipNext = true;
           continue;
         }
@@ -689,11 +749,12 @@ export function* blocks(
     // the header to avoid treating a plain `---` line as a one-column table.
     if (i < end && hasTablePipe(u8, i, end) && !next.done) {
       const nextLine = next.value;
-      const sepCheck = isTableSeparator(u8, nextLine.start, nextLine.end);
+      const prefix = skipBlockquotePrefixes(u8, nextLine.start, nextLine.end, bq);
+      const sepCheck = isTableSeparator(u8, prefix.index, nextLine.end);
       const headerCells = parseTableRow(u8, i, end);
 
       if (
-        sepCheck.isTable &&
+        prefix.count === bq && sepCheck.isTable &&
         headerCells.length === sepCheck.alignments.length
       ) {
         st.inTable = true;
@@ -703,6 +764,7 @@ export function* blocks(
         const headerWithAlign = headerCells.map((cell, idx) => ({
           ...cell,
           align: st.tableAlignments[idx] || 'left',
+          ...(st.tableAlignments[idx] ? {} : { implicit: true as const }),
         }));
         yield { type: 'tableHeader', cells: headerWithAlign };
         
@@ -722,6 +784,7 @@ export function* blocks(
       const f = detectFence(u8, i, end);
       if (f) {
         st.inFence = true;
+        fenceIndent = i - quote.index;
         st.fenceCh = f.ch;
         st.fenceLen = f.len;
         const info = parseFenceMeta(u8, i + f.len, end);
@@ -736,10 +799,13 @@ export function* blocks(
     }
 
     // Lists
-    const leadingIndent = i - start;
+    const leadingIndent = i - quote.index;
     const li = parseListMarker(u8, i, end);
-    if (li) {
+    if (li && !(wasParagraph && ((li.type === 'ol' && li.start !== 1) || li.afterStart === end))) {
       li.indent += leadingIndent;
+      let markerIndex = i;
+      if (li.type === 'ol') while (u8[markerIndex] >= 48 && u8[markerIndex] <= 57) markerIndex++;
+      const marker = u8[markerIndex];
 
       // Step back up the stack until we reach a matching indent
       while (
@@ -753,7 +819,7 @@ export function* blocks(
       // Replace list at the same indent when the marker kind changes
       while (st.listStack.length) {
         const top = st.listStack[st.listStack.length - 1];
-        if (top.indent === li.indent && top.kind !== li.type) {
+        if (top.indent === li.indent && top.marker !== marker) {
           const item = st.listStack.pop()!;
           yield { type: 'listClose', kind: item.kind };
           continue;
@@ -763,7 +829,7 @@ export function* blocks(
 
       const top = st.listStack[st.listStack.length - 1];
       if (!top || top.indent !== li.indent || top.kind !== li.type) {
-        st.listStack.push({ kind: li.type, indent: li.indent });
+        st.listStack.push({ kind: li.type, indent: li.indent, marker });
         yield {
           type: 'listOpen',
           kind: li.type,
@@ -795,12 +861,13 @@ export function* blocks(
 
     // Paragraph line (ensure we don't split inside a multibyte codepoint)
     const lineEnd = clampUtf8SliceEnd(u8, i, end, end);
-    const paragraph = parseParagraphLine(u8, i, lineEnd);
+    paragraph = true;
+    const line = parseParagraphLine(u8, i, lineEnd);
     yield {
       type: 'paraLine',
       s: i,
-      e: paragraph.e,
-      ...(paragraph.hardBreak ? { hardBreak: true } : {}),
+      e: line.e,
+      ...(line.hardBreak ? { hardBreak: true } : {}),
     };
     } finally {
       current = next;
@@ -813,7 +880,7 @@ export function* blocks(
   }
 
   // EOF flush
-  if (st.inFence) {
+  if (indented || st.inFence) {
     yield { type: 'codeClose' };
     st.inFence = false;
     st.fenceInfo = undefined;
@@ -830,13 +897,11 @@ export function* blocks(
     st.tableAlignments = [];
   }
   
+  yield* endLists();
   while (st.bqLevel > 0) {
     yield { type: 'bqClose' };
     st.bqLevel--;
   }
   
-  while (st.listStack.length) {
-    const item = st.listStack.pop()!;
-    yield { type: 'listClose', kind: item.kind };
-  }
+  if (st.inInfo) yield { type: 'infoClose' };
 }

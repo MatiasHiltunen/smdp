@@ -35,11 +35,13 @@ export interface UrlScan {
 // Inline token types
 export type InlineToken =
   | { kind: 'text'; s: number; e: number }
-  | { kind: 'code'; s: number; e: number }
+  | { kind: 'entity'; s: number; e: number; value: string }
+  | { kind: 'code'; s: number; e: number; multiline?: true; tableCell?: true }
+  | { kind: 'lineBreak'; s: number; e: number; hard: boolean }
   | { kind: 'math'; s: number; e: number; display: false }
   | { kind: 'rawHtml'; s: number; e: number }
-  | { kind: 'img'; altS: number; altE: number; srcS: number; srcE: number }
-  | { kind: 'link'; hrefS: number; hrefE: number; textS: number; textE: number }
+  | { kind: 'img'; altS: number; altE: number; srcS: number; srcE: number; titleS?: number; titleE?: number; targetSource?: Uint8Array }
+  | { kind: 'link'; hrefS: number; hrefE: number; textS: number; textE: number; titleS?: number; titleE?: number; targetSource?: Uint8Array }
   | { kind: 'autolink'; s: number; e: number; isWww?: boolean; isEmail?: boolean }
   | { kind: 'footnoteRef'; idS: number; idE: number }
   | { kind: 'emOpen' }
@@ -54,17 +56,19 @@ export type BlockEvent =
   | { type: 'bqOpen' }
   | { type: 'bqClose' }
   | { type: 'hr' }
-  | { type: 'heading'; level: number; s: number; e: number }
+  | { type: 'heading'; level: number; s: number; e: number; setext?: true }
   | { type: 'listOpen'; kind: 'ul' | 'ol'; indent: number; start?: number }
   | { type: 'listItem'; s: number; e: number; task?: boolean; checked?: boolean }
+  | { type: 'listContinuation'; s: number; e: number; hardBreak?: boolean }
   | { type: 'listClose'; kind: 'ul' | 'ol' }
   | { type: 'rawHtmlLine'; s: number; e: number }
   | { type: 'paraLine'; s: number; e: number; hardBreak?: boolean }
+  | { type: 'paragraphBreak' }
   | { type: 'codeOpen'; info?: FenceMeta }
   | { type: 'codeText'; s: number; e: number }
   | { type: 'codeClose' }
   | { type: 'tableOpen' }
-  | { type: 'tableHeader'; cells: Array<{ s: number; e: number; align: 'left' | 'center' | 'right' }> }
+  | { type: 'tableHeader'; cells: Array<{ s: number; e: number; align: 'left' | 'center' | 'right'; implicit?: true }> }
   | { type: 'tableRow'; cells: Array<{ s: number; e: number }> }
   | { type: 'tableClose' }
   | { type: 'infoOpen'; infoType: 'info' | 'warning' | 'error' | 'success' }
@@ -73,14 +77,14 @@ export type BlockEvent =
 
 export interface BlockState {
   bqLevel: number;
-  listStack: Array<{ kind: 'ul' | 'ol'; indent: number }>;
+  listStack: Array<{ kind: 'ul' | 'ol'; indent: number; marker: number }>;
   inFence: boolean;
   fenceCh: number;
   fenceLen: number;
   fenceInfo: FenceMeta | undefined;
   inRawSummary: boolean;
   inTable: boolean;
-  tableAlignments: Array<'left' | 'center' | 'right'>;
+  tableAlignments: Array<'left' | 'center' | 'right' | undefined>;
   inInfo: boolean;
   infoType?: string;
 }

@@ -3,11 +3,50 @@
  */
 
 import type { InlineToken } from './types';
-import { findBracket, matchHttp, matchWww, scanUrl } from './utils';
+import { delimiter, resolveDelimiters, type Lexeme } from './delimiters';
+import { matchHttp, matchWww, scanUrl } from './utils';
+import { characterReference, escapable } from './markdown-strings';
+import { LabelIndex, TickIndex } from './inline-links';
+import { TD } from './constants';
+import { readLabel, type ReferenceLookup } from './references';
+import { rawTagEnd } from './raw-tag';
 
 export interface InlineParseOptions {
   allowRawHtml?: boolean;
   math?: boolean;
+  inLink?: boolean;
+  tableCell?: boolean;
+  references?: ReferenceLookup | undefined;
+}
+
+export function codeSpanBytes(src: Uint8Array, tok: Extract<InlineToken, { kind: 'code' }>): Uint8Array {
+  const view = src.subarray(tok.s, tok.e);
+  if (!tok.multiline && !tok.tableCell) return view;
+  const normalized = new Uint8Array(view.length);
+  let end = 0;
+  for (let i = 0; i < view.length; i++) {
+    if (tok.tableCell && view[i] === 92 && view[i + 1] === 124) i++;
+    normalized[end++] = view[i] === 10 ? 32 : view[i];
+  }
+  return normalized.subarray(0, end);
+}
+
+// Image descriptions contain the inline label's text, never serialized tags.
+export function labelText(src: Uint8Array, s: number, e: number, options: InlineParseOptions, depth = 0): string {
+  if (depth >= 16) return TD.decode(src.subarray(s, e));
+  let text = '';
+  for (const t of inlineTokens(src, s, e, options)) {
+    switch (t.kind) {
+      case 'text': case 'math': case 'autolink': text += TD.decode(src.subarray(t.s, t.e)); break;
+      case 'code': text += TD.decode(codeSpanBytes(src, t)); break;
+      case 'entity': text += t.value; break;
+      case 'lineBreak': text += '\n'; break;
+      case 'img': text += labelText(src, t.altS, t.altE, options, depth + 1); break;
+      case 'link': text += labelText(src, t.textS, t.textE, options, depth + 1); break;
+      case 'footnoteRef': text += TD.decode(src.subarray(t.idS, t.idE)); break;
+    }
+  }
+  return text;
 }
 
 function isAsciiAlpha(byte: number): boolean {
@@ -17,15 +56,6 @@ function isAsciiAlpha(byte: number): boolean {
 
 function isAsciiDigit(byte: number): boolean {
   return byte >= 0x30 && byte <= 0x39;
-}
-
-function isEscapablePunctuation(byte: number): boolean {
-  return (
-    (byte >= 0x21 && byte <= 0x2f) ||
-    (byte >= 0x3a && byte <= 0x40) ||
-    (byte >= 0x5b && byte <= 0x60) ||
-    (byte >= 0x7b && byte <= 0x7e)
-  );
 }
 
 function isAsciiWhitespace(byte: number): boolean {
@@ -172,7 +202,7 @@ function scanAngleAutolink(
  *  - img{altS,altE,srcS,srcE}
  *  - link{hrefS,hrefE,textS,textE}
  *  - autolink{s,e,isWww}
- *  - emOpen / emClose   (simplified emphasis)
+ *  - emOpen / emClose
  *  - strongOpen / strongClose
  */
 export function* inlineTokens(
@@ -181,15 +211,27 @@ export function* inlineTokens(
   e: number,
   options: InlineParseOptions = {},
 ): Generator<InlineToken> {
+  yield* resolveDelimiters(scan(u8, s, e, options));
+}
+
+function* scan(u8: Uint8Array, s: number, e: number, options: InlineParseOptions): Generator<Lexeme> {
   const allowRawHtml = options.allowRawHtml === true;
   const mathEnabled = options.math !== false;
-  const emStack: Array<{ char: number; pos: number }> = [];
-  const strongStack: Array<{ char: number; pos: number }> = [];
-  const strikeStack: number[] = [];
   let i = s;
-  let inCode = false;
-  let codeTicks = 0;
-  let codeStart = -1;
+  let ticks: TickIndex | undefined, labelTicks: TickIndex | undefined, labels: LabelIndex | undefined;
+  const labelCodeClose = (from: number, width: number) => (labelTicks ??= new TickIndex()).close(u8, from, e, width);
+  const angleEnd = (at: number) => {
+    const link = scanAngleAutolink(u8, at, e);
+    return link ? link.e + 1 : allowRawHtml ? rawTagEnd(u8, at, e) : -1;
+  };
+  const referenceAt = (open: number, close: number) => {
+    if (!options.references) return;
+    const suffix = close + 1 < e ? readLabel(u8, close + 1, e) : undefined;
+    const key = suffix?.key || readLabel(u8, open, close + 1)?.key;
+    const ref = key ? options.references(key) : undefined;
+    return ref ? { ref, end: suffix?.end ?? close + 1 } : undefined;
+  };
+  const refEnd = (open: number, close: number) => referenceAt(open, close)?.end ?? -1;
   // A failed opener search proves that no later opener of the same kind can
   // close either. Successful searches consume their close before iteration
   // resumes. Monotonic cursors therefore preserve matching while ensuring
@@ -202,36 +244,27 @@ export function* inlineTokens(
 
     // `code`
     if (c === 0x60) { // backtick
-      let t = 0;
-      while (i < e && u8[i] === 0x60) {
-        t++;
-        i++;
+      const start = i;
+      while (i < e && u8[i] === 96) i++;
+      const width = i - start;
+      const close = (ticks ??= new TickIndex()).close(u8, i, e, width);
+      if (close < 0) { yield { kind: 'text', s: start, e: i }; continue; }
+      let from = i, to = close, multiline = false, nonSpace = false;
+      for (let p = from; p < to; p++) {
+        if (u8[p] === 10) multiline = true;
+        else if (u8[p] !== 32) nonSpace = true;
       }
-      
-      if (!inCode) {
-        inCode = true;
-        codeTicks = t;
-        codeStart = i;
-        continue;
-      }
-      
-      if (t === codeTicks) {
-        yield { kind: 'code', s: codeStart, e: i - t };
-        inCode = false;
-        codeTicks = 0;
-        codeStart = -1;
-        continue;
-      }
-      
-      for (; t > 0; t--) {
-        yield { kind: 'text', s: i - t, e: i - t + 1 };
-      }
+      if (nonSpace && (u8[from] === 32 || u8[from] === 10) && (u8[to - 1] === 32 || u8[to - 1] === 10)) { from++; to--; }
+      yield { kind: 'code', s: from, e: to, ...(multiline ? { multiline: true as const } : {}),
+        ...(options.tableCell ? { tableCell: true as const } : {}) };
+      i = close + width;
       continue;
     }
-    
-    if (inCode) {
-      // Skip characters inside code spans - they'll be yielded as a single 'code' token
-      i++;
+
+    if (c === 10 || (c === 92 && u8[i + 1] === 10 && i + 1 < e)) {
+      const end = i + (c === 10 ? 1 : 2);
+      yield { kind: 'lineBreak', s: i, e: end, hard: c === 92 };
+      i = end;
       continue;
     }
 
@@ -272,14 +305,19 @@ export function* inlineTokens(
     // A backslash removes the Markdown meaning of the following ASCII
     // punctuation character while retaining that character as source-backed
     // text. A trailing backslash is handled as a hard break by blocks().
-    if (c === 0x5c && i + 1 < e && isEscapablePunctuation(u8[i + 1])) { // \
+    if (c === 0x5c && i + 1 < e && escapable(u8[i + 1])) { // \
       yield { kind: 'text', s: i + 1, e: i + 2 };
       i += 2;
       continue;
     }
 
+    if (c === 38) {
+      const ref = characterReference(u8, i, e);
+      if (ref) { yield { kind: 'entity', s: i, ...ref }; i = ref.e; continue; }
+    }
+
     // CommonMark angle autolinks: <scheme:value> and <name@example.com>.
-    if (c === 0x3c) { // <
+    if (!options.inLink && c === 0x3c) { // <
       const angle = scanAngleAutolink(u8, i, e);
       if (angle) {
         yield {
@@ -295,78 +333,46 @@ export function* inlineTokens(
 
     // Raw HTML tag passthrough when enabled (sanitized in renderer)
     if (allowRawHtml && c === 0x3c && i + 2 < e) { // <
-      let probe = i + 1;
-      if (u8[probe] === 0x2f) probe++; // optional /
-      const first = probe < e ? u8[probe] : 0;
-      if (isAsciiAlpha(first) || first === 0x21) { // letter or ! (comments/doctype)
-        let close = probe + 1;
-        while (close < e && u8[close] !== 0x3e) close++; // >
-        if (close < e) {
-          yield { kind: 'rawHtml', s: i, e: close + 1 };
-          i = close + 1;
-          continue;
-        }
+      const end = rawTagEnd(u8, i, e);
+      if (end > i) {
+        yield { kind: 'rawHtml', s: i, e: end };
+        i = end;
+        continue;
       }
     }
 
-    // ![alt](src)
-    if (c === 0x21 && i + 1 < e && u8[i + 1] === 0x5b) { // ![ 
-      const altClose = findBracket(u8, i + 2, e, 0x5d);
-      if (altClose !== -1 && altClose + 1 < e && u8[altClose + 1] === 0x28) { // ](
-        const srcClose = findBracket(u8, altClose + 2, e, 0x29); // )
-        if (srcClose !== -1) {
-          yield {
-            kind: 'img',
-            altS: i + 2,
-            altE: altClose,
-            srcS: altClose + 2,
-            srcE: srcClose,
-          };
-          i = srcClose + 1;
-          continue;
-        }
+    const image = c === 33 && i + 1 < e && u8[i + 1] === 91;
+    if (image || (!options.inLink && c === 91)) {
+      const start = image ? i + 1 : i;
+      const label = (labels ??= new LabelIndex()).get(u8, start, e, labelCodeClose, angleEnd, refEnd);
+      if (label?.target) {
+        const { s: destS, e: destE, end, ...title } = label.target;
+        yield image ? { kind: 'img', altS: start + 1, altE: label.close, srcS: destS, srcE: destE, ...title }
+          : { kind: 'link', textS: start + 1, textE: label.close, hrefS: destS, hrefE: destE, ...title };
+        i = end;
+        continue;
       }
-    }
-
-    // [text](url) or [^footnote]
-    if (c === 0x5b) { // [
-      // Check for footnote reference [^id]
-      if (i + 2 < e && u8[i + 1] === 0x5e) { // [^
-        const close = findBracket(u8, i + 2, e, 0x5d); // ]
-        if (close !== -1) {
-          yield {
-            kind: 'footnoteRef',
-            idS: i + 2,
-            idE: close,
-          };
-          i = close + 1;
-          continue;
-        }
+      if (!image && label && u8[start + 1] === 94) {
+        yield { kind: 'footnoteRef', idS: start + 2, idE: label.close };
+        i = label.close + 1;
+        continue;
       }
-      
-      // Regular link [text](url)
-      const close = findBracket(u8, i + 1, e, 0x5d); // ]
-      if (close !== -1 && close + 1 < e && u8[close + 1] === 0x28) { // (
-        const endParen = findBracket(u8, close + 2, e, 0x29); // )
-        if (endParen !== -1) {
-          yield {
-            kind: 'link',
-            hrefS: close + 2,
-            hrefE: endParen,
-            textS: i + 1,
-            textE: close,
-          };
-          i = endParen + 1;
+      if (label && (image || !label.innerLink) && options.references) {
+        const match = referenceAt(start, label.close);
+        if (match) {
+          const { ref, end } = match;
+          const extras = { targetSource: ref.bytes, ...(ref.titleS !== undefined ? { titleS: ref.titleS, titleE: ref.titleE! } : {}) };
+          yield image ? { kind: 'img', altS: start + 1, altE: label.close, srcS: ref.s, srcE: ref.e, ...extras } :
+            { kind: 'link', textS: start + 1, textE: label.close, hrefS: ref.s, hrefE: ref.e, ...extras };
+          i = end;
           continue;
         }
       }
     }
 
     // Autolinks: http(s)://... OR www....
-    if (
-      (c === 0x68 && matchHttp(u8, i, e)) || // h (http)
-      (c === 0x77 && matchWww(u8, i, e))     // w (www)
-    ) {
+    if (!options.inLink && ((c === 0x68 && matchHttp(u8, i, e)) ||
+        (c === 0x77 && matchWww(u8, i, e)))) {
       const isWww = c === 0x77;
       const { hrefStart, hrefEnd } = scanUrl(u8, i, e);
       yield { kind: 'autolink', s: hrefStart, e: hrefEnd, isWww };
@@ -374,50 +380,10 @@ export function* inlineTokens(
       continue;
     }
 
-    // Strikethrough ~~text~~
-    if (c === 0x7e) { // ~
-      let j = i;
-      while (j < e && u8[j] === 0x7e) j++;
-      const runLen = j - i;
-      if (runLen >= 2) {
-        if (strikeStack.length > 0) {
-          strikeStack.pop();
-          yield { kind: 'strikeClose' };
-        } else {
-          strikeStack.push(i);
-          yield { kind: 'strikeOpen' };
-        }
-        i = j;
-        continue;
-      }
-    }
-
-    // Emphasis (simple toggling for * and _, with separate handling for singles/doubles)
-    if (c === 0x2a || c === 0x5f) { // * or _
+    if (c === 0x2a || c === 0x5f || c === 0x7e) {
       let j = i;
       while (j < e && u8[j] === c) j++;
-      const runLen = j - i;
-      
-      if (runLen === 1 || runLen === 2) {
-        const isStrong = runLen === 2;
-        const stk = isStrong ? strongStack : emStack;
-        
-        // Check if this closes an existing emphasis
-        const matchIdx = stk.findIndex(item => item.char === c);
-        if (matchIdx !== -1) {
-          // Close the emphasis
-          stk.splice(matchIdx, 1);
-          yield { kind: isStrong ? 'strongClose' : 'emClose' };
-        } else {
-          // Open new emphasis
-          stk.push({ char: c, pos: i });
-          yield { kind: isStrong ? 'strongOpen' : 'emOpen' };
-        }
-      } else {
-        // Treat long runs as literal text
-        yield { kind: 'text', s: i, e: j };
-      }
-      
+      yield delimiter(u8, i, j, s, e);
       i = j;
       continue;
     }
@@ -428,6 +394,7 @@ export function* inlineTokens(
     while (textEnd < e) {
       const next = u8[textEnd];
       if (
+        next === 10 || next === 38 ||
         next === 0x60 || // `
         next === 0x21 || // !
         next === 0x5b || // [
@@ -444,22 +411,18 @@ export function* inlineTokens(
       }
       textEnd++;
     }
+    if (textEnd < e && u8[textEnd] === 10) {
+      let trimmed = textEnd;
+      while (trimmed > i && (u8[trimmed - 1] === 32 || u8[trimmed - 1] === 9)) trimmed--;
+      if (trimmed < textEnd) {
+        if (trimmed > i) yield { kind: 'text', s: i, e: trimmed };
+        yield { kind: 'lineBreak', s: trimmed, e: textEnd + 1, hard: u8[textEnd - 2] === 32 && u8[textEnd - 1] === 32 };
+        i = textEnd + 1;
+        continue;
+      }
+    }
     yield { kind: 'text', s: i, e: textEnd };
     i = textEnd;
   }
 
-  // Close any unclosed emphasis markers at the end of the span
-  // This prevents deeply nested tags from cascading through the document
-  while (strongStack.length > 0) {
-    strongStack.pop();
-    yield { kind: 'strongClose' };
-  }
-  while (emStack.length > 0) {
-    emStack.pop();
-    yield { kind: 'emClose' };
-  }
-  while (strikeStack.length > 0) {
-    strikeStack.pop();
-    yield { kind: 'strikeClose' };
-  }
 }

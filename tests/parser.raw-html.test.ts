@@ -54,7 +54,11 @@ test("markdown links reject obfuscated javascript schemes", async () => {
 
   assert.ok(!html.includes('href="javascript:'));
   assert.ok(!html.includes("<a href="));
-  assert.ok(html.includes("<p>Click</p>"));
+  // Whitespace inside a bare destination makes the Markdown literal.
+  assert.equal(html, '<p>[Click](java\tscript:alert%281%29)</p>\n');
+  for (const source of ['[Click](<java\tscript:alert(1)>)', '[Click](java&#9;script&colon;alert(1))']) {
+    assert.equal(await parser.parse(u8(source)), '<p>Click</p>\n');
+  }
 });
 
 test("raw html target blank links always enforce noopener noreferrer", async () => {

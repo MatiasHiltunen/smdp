@@ -2,10 +2,10 @@
  * A pretty fast, experimental Markdown parser + sample renderers to HTML and Canvas
  * ------------------------------------------------
  * - No RegExp or external dependencies
- * - Overall goal is to have a single pass over md lines, byte-span parsing (no substrings)
+ * - Streaming byte-span parsing; a forward reference can trigger one lazy definition index
  * - Lower level arena-inspired HTML buffer (Uint8Array that grows geometrically) to minimize heap allocations
- * - Features: headings, blockquotes, ul/ol lists, hr, fenced code, paragraphs, inline code, emphasis (_/* simplified, now with bold), links, images, autolinks (http/https/www → https), minimal URL escaping
- * - Renderers: HTML (Uint8Array → String) and Canvas (Uint8Array → Canvas)
+ * - Shared logical paragraphs, delimiter runs, reference links and fenced/indented code
+ * - Renderers: HTML, Canvas and native text/vector PDF
  */
 
 import { TE } from './constants';
@@ -173,5 +173,6 @@ export { HtmlArena } from './arena';
 export { lineSpans } from './line-parser';
 export { inlineTokens } from './inline-parser';
 export { blocks } from './block-parser';
+export { markdownDocument, type MarkdownRenderBlock } from './paragraphs';
 export { renderHTMLFromBlocks } from './html-renderer';
 export { renderToCanvasFromBlocks } from './canvas-renderer';

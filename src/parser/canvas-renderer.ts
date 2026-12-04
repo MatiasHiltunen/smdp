@@ -2,8 +2,10 @@
  * Canvas renderer - renders Markdown to HTML5 Canvas
  */
 
-import { blocks } from './block-parser';
-import { inlineTokens } from './inline-parser';
+import { markdownDocument } from './paragraphs';
+import type { ReferenceLookup } from './references';
+import { codeSpanBytes, inlineTokens, labelText } from './inline-parser';
+import { markdownUrl } from './markdown-strings';
 import { COLOR, FONT_SIZE, INDENT, LINE_HEIGHT_MULTIPLIER, MARGIN, TD, INFO_COLORS } from './constants';
 import type { CanvasListItem, DrawResult, TextSpan, TextStyle } from './types';
 import {
@@ -675,6 +677,7 @@ function measureInlineContent(
   ctx: CanvasRenderingContext2D,
   baseSize: number,
   mathOptions: false | MathRenderOptions | undefined = {},
+  references?: ReferenceLookup,
 ): number {
   let width = 0;
   let currentBold = false;
@@ -682,16 +685,17 @@ function measureInlineContent(
   let currentSize = baseSize;
   let currentMono = false;
 
-  for (const tok of inlineTokens(u8, s, e, { math: mathOptions !== false })) {
+  for (const tok of inlineTokens(u8, s, e, { math: mathOptions !== false, tableCell: true, references })) {
     switch (tok.kind) {
+      case 'entity':
       case 'text': {
-        const text = TD.decode(u8.subarray(tok.s, tok.e));
+        const text = tok.kind === 'entity' ? tok.value : TD.decode(u8.subarray(tok.s, tok.e));
         const font = getFontString(currentBold, currentItalic, currentSize, currentMono);
         width += measureWidth(ctx, text, font);
         break;
       }
       case 'code': {
-        const text = TD.decode(u8.subarray(tok.s, tok.e));
+        const text = TD.decode(codeSpanBytes(u8, tok));
         const codeSize = Math.round(baseSize * 0.9);
         const font = getFontString(currentBold, currentItalic, codeSize, true);
         width += measureWidth(ctx, text, font) + 12; // padding
@@ -729,7 +733,7 @@ function measureInlineContent(
         break;
       }
       case 'link': {
-        const text = TD.decode(u8.subarray(tok.textS, tok.textE));
+        const text = labelText(u8, tok.textS, tok.textE, { references, math: mathOptions !== false });
         const font = getFontString(currentBold, currentItalic, currentSize, currentMono);
         width += measureWidth(ctx, text, font);
         break;
@@ -761,6 +765,7 @@ function renderCellContent(
   align: 'left' | 'center' | 'right',
   color: string,
   mathOptions: false | MathRenderOptions | undefined = {},
+  references?: ReferenceLookup,
 ): void {
   ctx.save();
   ctx.beginPath();
@@ -768,7 +773,7 @@ function renderCellContent(
   ctx.clip();
   
   // Measure total width for alignment
-  const totalWidth = measureInlineContent(u8, s, e, ctx, baseSize, mathOptions);
+  const totalWidth = measureInlineContent(u8, s, e, ctx, baseSize, mathOptions, references);
   
   let offsetX = x;
   if (align === 'center') {
@@ -781,10 +786,11 @@ function renderCellContent(
   let isBold = false;
   let isItalic = false;
 
-  for (const tok of inlineTokens(u8, s, e, { math: mathOptions !== false })) {
+  for (const tok of inlineTokens(u8, s, e, { math: mathOptions !== false, tableCell: true, references })) {
     switch (tok.kind) {
+      case 'entity':
       case 'text': {
-        const text = TD.decode(u8.subarray(tok.s, tok.e));
+        const text = tok.kind === 'entity' ? tok.value : TD.decode(u8.subarray(tok.s, tok.e));
         const font = getFontString(isBold, isItalic, baseSize, false);
         ctx.font = font;
         ctx.fillStyle = color;
@@ -793,7 +799,7 @@ function renderCellContent(
         break;
       }
       case 'code': {
-        const text = TD.decode(u8.subarray(tok.s, tok.e));
+        const text = TD.decode(codeSpanBytes(u8, tok));
         const codeSize = Math.round(baseSize * 0.9);
         const paddingX = 6;
         const paddingY = 4;
@@ -860,7 +866,7 @@ function renderCellContent(
         break;
       }
       case 'link': {
-        const text = TD.decode(u8.subarray(tok.textS, tok.textE));
+        const text = labelText(u8, tok.textS, tok.textE, { references, math: mathOptions !== false });
         const font = getFontString(isBold, isItalic, baseSize, false);
         ctx.font = font;
         const prevStyle = ctx.fillStyle as string | CanvasGradient | CanvasPattern;
@@ -1194,6 +1200,7 @@ function drawInline(
   allowRawHtml: boolean = false,
   decodeEntities: boolean = false,
   mathOptions: false | MathRenderOptions | undefined = {},
+  references?: ReferenceLookup,
 ): DrawResult {
   const allowlist = urlAllowlist ?? defaultUrlAllowlist;
   let currentX = x;
@@ -1208,6 +1215,7 @@ function drawInline(
     link: false,
     color: themeColors.text,
     size: baseStyle.size || FONT_SIZE.base,
+    ...baseStyle,
   };
 
   const updateCtx = (): void => {
@@ -1577,13 +1585,14 @@ function drawInline(
   };
 
   const inlineParseOptions = {
+    references,
     ...(allowRawHtml ? { allowRawHtml: true } : {}),
     math: mathOptions !== false,
   };
   const RECURSION_LIMIT = 8;
 
   const processRange = (rangeStart: number, rangeEnd: number, depth: number): void => {
-    for (const tok of inlineTokens(u8, rangeStart, rangeEnd, inlineParseOptions)) {
+    for (const tok of inlineTokens(u8, rangeStart, rangeEnd, { ...inlineParseOptions, inLink: depth > 0 })) {
       processToken(tok, depth);
     }
   };
@@ -1591,6 +1600,12 @@ function drawInline(
   const processToken = (tok: ReturnType<typeof inlineTokens> extends Generator<infer T> ? T : never, depth: number): void => {
     updateCtx();
     switch (tok.kind) {
+      case 'lineBreak':
+        if (tok.hard) flushLine(); else addText(' ');
+        break;
+      case 'entity':
+        addText(tok.value);
+        break;
       case 'text': {
         const text = TD.decode(u8.subarray(tok.s, tok.e));
         addText(decodeEntities ? decodeHtmlEntities(text) : text);
@@ -1598,7 +1613,7 @@ function drawInline(
       }
 
       case 'code': {
-        const codeText = TD.decode(u8.subarray(tok.s, tok.e));
+        const codeText = TD.decode(codeSpanBytes(u8, tok));
         const surroundingSize = currentStyle.size || FONT_SIZE.base;
         const codeSize = Math.round(surroundingSize * 0.9); // Slightly smaller than surrounding text
 
@@ -1614,8 +1629,8 @@ function drawInline(
         break;
 
       case 'img': {
-        const altText = TD.decode(u8.subarray(tok.altS, tok.altE));
-        const rawSrc = TD.decode(u8.subarray(tok.srcS, tok.srcE));
+        const altText = labelText(u8, tok.altS, tok.altE, inlineParseOptions);
+        const rawSrc = markdownUrl(tok.targetSource ?? u8, tok.srcS, tok.srcE);
         renderInlineImage(rawSrc, altText);
         break;
       }
@@ -1629,7 +1644,7 @@ function drawInline(
       }
 
       case 'link': {
-        const hrefText = TD.decode(u8.subarray(tok.hrefS, tok.hrefE));
+        const hrefText = markdownUrl(tok.targetSource ?? u8, tok.hrefS, tok.hrefE);
         const resolvedHref = resolveUrlRelativeToBase(hrefText, baseUrl);
         const allowed = allowlist(resolvedHref);
         if (allowed) {
@@ -1893,7 +1908,6 @@ function renderCanvas(
   let indent = 0;
   const maxWidth = contentWidth;
   let paraOpen = false;
-  let currentX = contentLeft;
   const listStack: CanvasListItem[] = [];
   const orderedMarkerWidths: number[] = [];
   let inCode = false;
@@ -1992,7 +2006,8 @@ function renderCanvas(
     ...(parserOptions.allowRawHtml ? { allowRawHtml: true } : {}),
     math: parserOptions.math !== false,
   };
-  for (const ev of blocks(u8, blockParseOptions)) {
+  const doc = markdownDocument(u8, blockParseOptions);
+  for (const ev of doc.events) {
     if (pendingRawHtmlTableLines && ev.type !== 'rawHtmlLine') {
       flushPendingRawHtmlTable();
     }
@@ -2053,7 +2068,7 @@ function renderCanvas(
         const hSize = FONT_SIZE.heading[level];
         y += hSize * LINE_HEIGHT_MULTIPLIER * 0.5;
         const hRes = drawInline(
-          u8,
+          ev.input ?? u8,
           ev.s,
           ev.e,
           ctx,
@@ -2068,6 +2083,7 @@ function renderCanvas(
           parserOptions.allowRawHtml === true,
           true,
           parserOptions.math,
+          doc.lookup,
         );
         y = hRes.y;
         if (!isMeasure && (level === 0 || level === 1)) {
@@ -2169,7 +2185,7 @@ function renderCanvas(
         }
 
         const liRes = drawInline(
-          u8,
+          ev.input ?? u8,
           ev.s,
           ev.e,
           ctx,
@@ -2184,6 +2200,7 @@ function renderCanvas(
           parserOptions.allowRawHtml === true,
           true,
           parserOptions.math,
+          doc.lookup,
         );
         y = liRes.y + baseSize * 0.8;
         break;
@@ -2199,6 +2216,9 @@ function renderCanvas(
         }
         break;
 
+      case 'paragraphBreak':
+        closePara();
+        break;
       case 'paraLine': {
         const baseSize = FONT_SIZE.base;
         ctx.font = baseSize + 'px ' + FONT_STACK;
@@ -2210,19 +2230,14 @@ function renderCanvas(
           closeListsAll();
           paraOpen = true;
           y += baseSize * LINE_HEIGHT_MULTIPLIER * (inBlockquote ? 0.25 : 0.3);
-        } else {
-          // Each paraLine is a new line in the source, start fresh
-          y += baseSize * LINE_HEIGHT_MULTIPLIER;
         }
-        
-        currentX = textStart;
 
         const pRes = drawInline(
-          u8,
+          ev.input ?? u8,
           ev.s,
           ev.e,
           ctx,
-          currentX,
+          textStart,
           y,
           maxWidth - indent - bqOffset - infoOffset,
           isMeasure,
@@ -2233,8 +2248,8 @@ function renderCanvas(
           parserOptions.allowRawHtml === true,
           false,
           parserOptions.math,
+          doc.lookup,
         );
-        currentX = pRes.x;
         y = pRes.y;
         break;
       }
@@ -2479,7 +2494,7 @@ function renderCanvas(
           for (let i = 0; i < pendingTableHeader.cells.length; i++) {
             const cell = pendingTableHeader.cells[i];
             ctx.font = 'bold ' + FONT_SIZE.base + 'px ' + FONT_STACK;
-            const width = measureInlineContent(u8, cell.s, cell.e, ctx, FONT_SIZE.base, parserOptions.math);
+            const width = measureInlineContent(u8, cell.s, cell.e, ctx, FONT_SIZE.base, parserOptions.math, doc.lookup);
             tableColWidths[i] = Math.max(tableColWidths[i], width + cellPadding * 2);
           }
           
@@ -2488,7 +2503,7 @@ function renderCanvas(
             for (let i = 0; i < Math.min(row.cells.length, numCols); i++) {
               const cell = row.cells[i];
               ctx.font = FONT_SIZE.base + 'px ' + FONT_STACK;
-              const width = measureInlineContent(u8, cell.s, cell.e, ctx, FONT_SIZE.base, parserOptions.math);
+              const width = measureInlineContent(u8, cell.s, cell.e, ctx, FONT_SIZE.base, parserOptions.math, doc.lookup);
               tableColWidths[i] = Math.max(tableColWidths[i], width + cellPadding * 2);
             }
           }
@@ -2545,6 +2560,7 @@ function renderCanvas(
                 cell.align,
                 themeColors.text,
                 parserOptions.math,
+                doc.lookup,
               );
               
               x += cellWidth;
@@ -2588,6 +2604,7 @@ function renderCanvas(
                   align,
                   themeColors.textSecondary,
                   parserOptions.math,
+                  doc.lookup,
                 );
               }
               

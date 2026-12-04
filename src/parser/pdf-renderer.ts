@@ -1,5 +1,7 @@
-import { blocks } from './block-parser';
-import { inlineTokens } from './inline-parser';
+import { markdownDocument } from './paragraphs';
+import type { ReferenceLookup } from './references';
+import { codeSpanBytes, inlineTokens, labelText } from './inline-parser';
+import { markdownUrl } from './markdown-strings';
 import { INDENT, TD, TE } from './constants';
 import type { BlockEvent, InlineToken } from './types';
 import type { ParserOptions } from './index';
@@ -2113,18 +2115,22 @@ function fitTableColumnWidths(
   return desiredWidths.map((_, index) => minColumnWidth + flexibleWidth * (flex[index] / flexTotal));
 }
 
+type PdfDocumentOptions = PdfRenderOptions & { references?: ReferenceLookup };
+
 function collectInlineRuns(
   markdown: Uint8Array,
   s: number,
   e: number,
   runs: PdfTextRun[],
   baseStyle: PdfTextStyle,
-  options: PdfRenderOptions,
+  options: PdfDocumentOptions,
   urlAllowlist: (url: string) => boolean,
   baseUrl: string | undefined,
   depth = 0,
 ): void {
   const inlineParseOptions = {
+    references: options.references,
+    tableCell: true,
     ...(options.allowRawHtml ? { allowRawHtml: true } : {}),
     math: options.math !== false,
   };
@@ -2162,15 +2168,21 @@ function collectInlineRuns(
     pendingTextEnd = tok.e;
   };
 
-  for (const tok of inlineTokens(markdown, s, e, inlineParseOptions)) {
+  for (const tok of inlineTokens(markdown, s, e, { ...inlineParseOptions, inLink: depth > 0 })) {
     switch (tok.kind) {
+      case 'entity': {
+        flushText();
+        pushGeneratedTextRun(runs, tok.value, currentStyle);
+        break;
+      }
       case 'text':
         appendText(tok);
         break;
 
       case 'code':
         flushText();
-        pushTextRun(runs, markdown, tok.s, tok.e, mergeStyle(currentStyle, {
+        const code = codeSpanBytes(markdown, tok);
+        pushTextRun(runs, code, 0, code.length, mergeStyle(currentStyle, {
           font: 'mono',
           size: Math.max(8, currentStyle.size * 0.9),
           color: documentColor(options, 'inlineCodeText'),
@@ -2203,7 +2215,7 @@ function collectInlineRuns(
 
       case 'link': {
         flushText();
-        const href = TD.decode(markdown.subarray(tok.hrefS, tok.hrefE));
+        const href = markdownUrl(tok.targetSource ?? markdown, tok.hrefS, tok.hrefE);
         const resolvedHref = resolveUrlRelativeToBase(href, baseUrl);
         const linkStyle = urlAllowlist(resolvedHref)
           ? mergeStyle(currentStyle, { color: documentColor(options, 'accent'), underline: true })
@@ -2290,14 +2302,14 @@ class PdfBlockRenderer {
   private listStack: ListFrame[] = [];
   private readonly blockquoteStack: PdfContainerFrame[] = [];
   private readonly infoStack: PdfInfoFrame[] = [];
-  private readonly options: PdfRenderOptions;
+  private readonly options: PdfDocumentOptions;
   private readonly emojiFont: PdfEmbeddedTextFont | undefined;
   private readonly images: PdfEmbeddedImage[] = [];
   private readonly imageByKey = new Map<string, PdfEmbeddedImage>();
   private readonly imagePromises = new Map<string, Promise<PdfEmbeddedImage | null>>();
 
   constructor(options: PdfRenderOptions) {
-    this.options = options;
+    this.options = { ...options };
     this.emojiFont = parseTrueTypeFont(options.emojiFont, 'FE1', 'NotoEmoji');
     const page = resolvePageSize(options.pageSize);
     this.pageWidth = page.width;
@@ -2314,21 +2326,25 @@ class PdfBlockRenderer {
     this.currentPage = this.createPage();
   }
 
-  render(markdown: Uint8Array): Uint8Array {
+  render(source: Uint8Array): Uint8Array {
     const blockParseOptions = {
       ...(this.options.allowRawHtml ? { allowRawHtml: true } : {}),
       math: this.options.math !== false,
     };
-    const imageRenderer: PdfInlineImageRenderer = (token, line, style) =>
-      this.renderInlineImageSync(markdown, token, line, style);
-
-    const events = blocks(markdown, blockParseOptions);
+    const { events, lookup } = markdownDocument(source, blockParseOptions);
+    this.options.references = lookup;
     let current = events.next();
     while (!current.done) {
       const ev = current.value;
       const following = events.next();
       const nextEvent = following.done ? undefined : following.value;
+      const markdown = 'input' in ev ? ev.input ?? source : source;
+      const imageRenderer: PdfInlineImageRenderer = (token, line, style) =>
+        this.renderInlineImageSync(markdown, token, line, style);
       switch (ev.type) {
+        case 'paragraphBreak':
+          this.closeParagraph();
+          break;
         case 'bqOpen':
           this.openBlockquote();
           break;
@@ -2390,11 +2406,6 @@ class PdfBlockRenderer {
             this.baseUrl,
             imageRenderer,
           );
-          if (ev.hardBreak) {
-            para.flush();
-          } else {
-            para.addSpace(this.style());
-          }
           break;
 
         case 'rawHtmlLine':
@@ -2452,26 +2463,30 @@ class PdfBlockRenderer {
       current = following;
     }
 
-    this.finishTable(markdown);
+    this.finishTable(source);
     this.closeParagraph();
     return buildPdfFile(this.pages, this.pageWidth, this.pageHeight, this.images, this.embeddedFonts());
   }
 
-  async renderAsync(markdown: Uint8Array): Promise<Uint8Array> {
+  async renderAsync(source: Uint8Array): Promise<Uint8Array> {
     const blockParseOptions = {
       ...(this.options.allowRawHtml ? { allowRawHtml: true } : {}),
       math: this.options.math !== false,
     };
-    const imageRenderer: PdfInlineImageRendererAsync = async (token, line, style) =>
-      await this.renderInlineImageAsync(markdown, token, line, style);
-
-    const events = blocks(markdown, blockParseOptions);
+    const { events, lookup } = markdownDocument(source, blockParseOptions);
+    this.options.references = lookup;
     let current = events.next();
     while (!current.done) {
       const ev = current.value;
       const following = events.next();
       const nextEvent = following.done ? undefined : following.value;
+      const markdown = 'input' in ev ? ev.input ?? source : source;
+      const imageRenderer: PdfInlineImageRendererAsync = async (token, line, style) =>
+        await this.renderInlineImageAsync(markdown, token, line, style);
       switch (ev.type) {
+        case 'paragraphBreak':
+          this.closeParagraph();
+          break;
         case 'bqOpen':
           this.openBlockquote();
           break;
@@ -2543,11 +2558,6 @@ class PdfBlockRenderer {
             this.baseUrl,
             imageRenderer,
           );
-          if (ev.hardBreak) {
-            para.flush();
-          } else {
-            para.addSpace(this.style());
-          }
           break;
         }
 
@@ -2606,7 +2616,7 @@ class PdfBlockRenderer {
       current = following;
     }
 
-    this.finishTable(markdown);
+    this.finishTable(source);
     this.closeParagraph();
     return buildPdfFile(this.pages, this.pageWidth, this.pageHeight, this.images, this.embeddedFonts());
   }
@@ -2786,9 +2796,9 @@ class PdfBlockRenderer {
   }
 
   private buildImageContext(markdown: Uint8Array, token: PdfImageToken): PdfImageResolverContext {
-    const src = TD.decode(markdown.subarray(token.srcS, token.srcE));
+    const src = markdownUrl(token.targetSource ?? markdown, token.srcS, token.srcE);
     const resolvedSrc = resolveUrlRelativeToBase(src, this.baseUrl);
-    const altText = TD.decode(markdown.subarray(token.altS, token.altE));
+    const altText = labelText(markdown, token.altS, token.altE, { math: this.options.math !== false, references: this.options.references });
     return {
       src,
       resolvedSrc,
@@ -3946,13 +3956,14 @@ function renderInlineRange(
   e: number,
   line: PdfLineComposer,
   baseStyle: PdfTextStyle,
-  options: PdfRenderOptions,
+  options: PdfDocumentOptions,
   urlAllowlist: (url: string) => boolean,
   baseUrl: string | undefined,
   imageRenderer?: PdfInlineImageRenderer,
   depth = 0,
 ): void {
   const inlineParseOptions = {
+    references: options.references,
     ...(options.allowRawHtml ? { allowRawHtml: true } : {}),
     math: options.math !== false,
   };
@@ -3990,21 +4001,33 @@ function renderInlineRange(
     pendingTextEnd = tok.e;
   };
 
-  for (const tok of inlineTokens(markdown, s, e, inlineParseOptions)) {
+  for (const tok of inlineTokens(markdown, s, e, { ...inlineParseOptions, inLink: depth > 0 })) {
     switch (tok.kind) {
+      case 'entity': {
+        flushText();
+        const bytes = TE.encode(tok.value);
+        line.addTextSpan(bytes, 0, bytes.length, currentStyle, true);
+        break;
+      }
       case 'text':
         appendText(tok);
         break;
 
       case 'code':
         flushText();
-        line.addTextSpan(markdown, tok.s, tok.e, mergeStyle(currentStyle, {
+        const code = codeSpanBytes(markdown, tok);
+        line.addTextSpan(code, 0, code.length, mergeStyle(currentStyle, {
           font: 'mono',
           size: Math.max(8, currentStyle.size * 0.9),
           color: documentColor(options, 'inlineCodeText'),
           background: documentColor(options, 'inlineCodeBackground'),
           backgroundPaddingX: Math.max(1.5, currentStyle.size * 0.22),
         }), true);
+        break;
+
+      case 'lineBreak':
+        flushText();
+        if (tok.hard) line.flush(); else line.addSpace(currentStyle);
         break;
 
       case 'math':
@@ -4034,7 +4057,7 @@ function renderInlineRange(
 
       case 'link': {
         flushText();
-        const href = TD.decode(markdown.subarray(tok.hrefS, tok.hrefE));
+        const href = markdownUrl(tok.targetSource ?? markdown, tok.hrefS, tok.hrefE);
         const resolvedHref = resolveUrlRelativeToBase(href, baseUrl);
         const linkStyle = urlAllowlist(resolvedHref)
           ? mergeStyle(currentStyle, { color: documentColor(options, 'accent'), underline: true })
@@ -4104,13 +4127,14 @@ async function renderInlineRangeAsync(
   e: number,
   line: PdfLineComposer,
   baseStyle: PdfTextStyle,
-  options: PdfRenderOptions,
+  options: PdfDocumentOptions,
   urlAllowlist: (url: string) => boolean,
   baseUrl: string | undefined,
   imageRenderer?: PdfInlineImageRendererAsync,
   depth = 0,
 ): Promise<void> {
   const inlineParseOptions = {
+    references: options.references,
     ...(options.allowRawHtml ? { allowRawHtml: true } : {}),
     math: options.math !== false,
   };
@@ -4148,21 +4172,33 @@ async function renderInlineRangeAsync(
     pendingTextEnd = tok.e;
   };
 
-  for (const tok of inlineTokens(markdown, s, e, inlineParseOptions)) {
+  for (const tok of inlineTokens(markdown, s, e, { ...inlineParseOptions, inLink: depth > 0 })) {
     switch (tok.kind) {
+      case 'entity': {
+        flushText();
+        const bytes = TE.encode(tok.value);
+        line.addTextSpan(bytes, 0, bytes.length, currentStyle, true);
+        break;
+      }
       case 'text':
         appendText(tok);
         break;
 
       case 'code':
         flushText();
-        line.addTextSpan(markdown, tok.s, tok.e, mergeStyle(currentStyle, {
+        const code = codeSpanBytes(markdown, tok);
+        line.addTextSpan(code, 0, code.length, mergeStyle(currentStyle, {
           font: 'mono',
           size: Math.max(8, currentStyle.size * 0.9),
           color: documentColor(options, 'inlineCodeText'),
           background: documentColor(options, 'inlineCodeBackground'),
           backgroundPaddingX: Math.max(1.5, currentStyle.size * 0.22),
         }), true);
+        break;
+
+      case 'lineBreak':
+        flushText();
+        if (tok.hard) line.flush(); else line.addSpace(currentStyle);
         break;
 
       case 'math':
@@ -4192,7 +4228,7 @@ async function renderInlineRangeAsync(
 
       case 'link': {
         flushText();
-        const href = TD.decode(markdown.subarray(tok.hrefS, tok.hrefE));
+        const href = markdownUrl(tok.targetSource ?? markdown, tok.hrefS, tok.hrefE);
         const resolvedHref = resolveUrlRelativeToBase(href, baseUrl);
         const linkStyle = urlAllowlist(resolvedHref)
           ? mergeStyle(currentStyle, { color: documentColor(options, 'accent'), underline: true })
