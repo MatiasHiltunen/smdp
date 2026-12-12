@@ -7,8 +7,8 @@ does **not** mean SMDP is fully CommonMark- or GFM-conformant.
 
 | HTML oracle | Examples | Before the framework | Initial gate | Now | Still different |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| [CommonMark 0.31.2](https://spec.commonmark.org/0.31.2/) | 652 | 194 | 531 | 593 | 59 |
-| [GFM 0.29-gfm](https://github.github.com/gfm/) | 677 | 194 | 539 | 607 | 70 |
+| [CommonMark 0.31.2](https://spec.commonmark.org/0.31.2/) | 652 | 194 | 531 | 596 | 56 |
+| [GFM 0.29-gfm](https://github.github.com/gfm/) | 677 | 194 | 539 | 610 | 67 |
 
 The first measurements were replayed against `67a3d2f`; the initial gate was `841c727`.
 Some differences are product or safety policy, others are parser bugs. The
@@ -112,11 +112,16 @@ The strict baseline also records CommonMark 612 and GFM 621: their core
 autolink section expects a plain email, whereas the shipping GFM extension
 links it. The upstream expected output is never changed.
 
+Shared URL serialization now percent-encodes brackets outside an authority's
+bracketed host, preserving IPv6 delimiters and existing percent escapes.
+CommonMark 526, 538 and 603 and GFM 535, 547 and 612 now match. Regression
+tests cover the shared HTML, Canvas and PDF paths without changing the URL
+allowlist or raw-HTML sanitizer.
+
 Remaining work: distinguish sanitizer-only differences from actual parsing
-errors in each raw-HTML case; audit URL serialization of brackets in angle
-links (e.g. CommonMark 526 and 538); and decide how language identifiers with
-Unicode or punctuation should map to safe highlighting classes. Keep the
-strict mismatches visible even when a separate policy test passes.
+errors in each raw-HTML case; and decide how language identifiers with Unicode
+or punctuation should map to safe highlighting classes. Keep the strict
+mismatches visible even when a separate policy test passes.
 
 Unicode punctuation ranges are generated offline from the recorded Unicode
 version. Named character references use checked-in [WHATWG data](https://html.spec.whatwg.org/entities.json)
