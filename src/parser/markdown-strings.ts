@@ -56,15 +56,31 @@ export function markdownUrl(src: Uint8Array, s: number, e: number): string {
 }
 
 export function encodeDestination(value: string): string {
+  // URL parsers discard ASCII TAB/CR/LF. Expose the effective scheme to
+  // the existing URL allowlist before locating the authority or encoding.
+  value = value.replace(/[\t\n\r]/g, '');
+
+  // Only an IP-literal host's delimiters are URL syntax. Brackets in
+  // userinfo, paths, queries and fragments must be percent-encoded.
+  // Locate the pair without reserializing the URL or changing its policy.
+  let hostOpen = -1, hostClose = -1;
+  const authority = /^(?:[a-z][a-z0-9+.-]*:)?\/\/[^/?#]*/i.exec(value)?.[0];
+  if (authority) {
+    const host = Math.max(authority.indexOf('//') + 2, authority.lastIndexOf('@') + 1);
+    if (authority[host] === '[') {
+      const end = authority.indexOf(']', host + 1);
+      if (end > host && (end + 1 === authority.length || authority[end + 1] === ':') &&
+          !authority.slice(host + 1, end).includes('[')) {
+        hostOpen = host; hostClose = end;
+      }
+    }
+  }
+
   let out = '', start = 0;
   for (let i = 0; i < value.length; i++) {
     const cp = value.codePointAt(i)!;
-    // URL parsers discard ASCII TAB/CR/LF. Expose the effective scheme to
-    // the existing URL allowlist before any formatting can obscure it.
-    if (cp === 9 || cp === 10 || cp === 13) {
-      out += value.slice(start, i); start = i + 1; continue;
-    }
-    if (cp > 32 && cp < 127 && !'"<>\\^`{|}'.includes(value[i])) continue;
+    if (i === hostOpen || i === hostClose) continue;
+    if (cp > 32 && cp < 127 && !'"<>\\^`{|}[]'.includes(value[i])) continue;
     const width = cp > 0xffff ? 2 : 1;
     out += value.slice(start, i) + encodeURIComponent(value.slice(i, i + width));
     i += width - 1;
